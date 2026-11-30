@@ -1,11 +1,11 @@
 // Windhaven Cove - game.js (single file). Sections: INPUT, WORLD, PLAYER, MAIN
 // ===================== INPUT =====================
-// Keyboard + floating touch joystick (snapped to 8 directions). Menus can block the joystick.
+// Keyboard + floating touch joystick (8 directions). When a menu is open, pointer events go to menus instead.
 const Input = (() => {
   const keys = {};
   const joy = { id: null, ox: 0, oy: 0, x: 0, y: 0, active: false };
   const KEYMAP = { KeyW: 'u', ArrowUp: 'u', KeyS: 'd', ArrowDown: 'd', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r' };
-  const api = { dpr: 1, joy, onKey: () => {}, onScroll: () => {} };
+  const api = { dpr: 1, joy, onKey: () => {}, onScroll: () => {}, onWheel: () => {}, onPress: () => {}, onMove: () => {}, onRelease: () => {} };
 
   addEventListener('keydown', e => {
     if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); return; }
@@ -18,33 +18,53 @@ const Input = (() => {
   api.radius = () => 50 * api.dpr;
 
   api.attach = (canvas, getButtons, isBlocked) => {
-    let scrollId = null, lastY = 0;
+    let menuId = null, lastX = 0, lastY = 0, sx = 0, sy = 0, pend = null, wheelAcc = 0;
     const pos = e => {
       const r = canvas.getBoundingClientRect();
       return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
     };
+    const hit = (b, p) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
     canvas.addEventListener('pointerdown', e => {
       const p = pos(e);
       for (const b of getButtons()) {
-        if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) { b.fn(); return; }
+        if (!hit(b, p)) continue;
+        if (b.tap) { canvas.setPointerCapture(e.pointerId); menuId = e.pointerId; sx = lastX = p.x; sy = lastY = p.y; pend = b; return; } // fires on release if not dragged
+        b.fn(); return;
       }
       canvas.setPointerCapture(e.pointerId);
-      if (isBlocked()) { scrollId = e.pointerId; lastY = p.y; return; }
+      if (isBlocked()) { menuId = e.pointerId; sx = lastX = p.x; sy = lastY = p.y; pend = null; api.onPress(p.x, p.y, e.pointerType); return; }
       if (joy.active) return;
       Object.assign(joy, { id: e.pointerId, ox: p.x, oy: p.y, x: p.x, y: p.y, active: true });
     });
     canvas.addEventListener('pointermove', e => {
-      if (e.pointerId === scrollId) { const p = pos(e); api.onScroll(p.y - lastY); lastY = p.y; return; }
+      if (e.pointerId === menuId) {
+        const p = pos(e);
+        if (pend) { if (Math.hypot(p.x - sx, p.y - sy) > 8 * api.dpr) pend = null; }
+        else { api.onScroll(p.y - lastY); api.onMove(p.x, p.y); }
+        lastX = p.x; lastY = p.y; return;
+      }
       if (!joy.active || e.pointerId !== joy.id) return;
       const p = pos(e), R = api.radius();
       let dx = p.x - joy.ox, dy = p.y - joy.oy; const len = Math.hypot(dx, dy);
       if (len > R) { dx *= R / len; dy *= R / len; }
       joy.x = joy.ox + dx; joy.y = joy.oy + dy;
     });
-    const end = e => { if (e.pointerId === scrollId) scrollId = null; if (e.pointerId === joy.id) { joy.active = false; joy.id = null; } };
-    canvas.addEventListener('pointerup', end);
-    canvas.addEventListener('pointercancel', end);
-    canvas.addEventListener('wheel', e => { e.preventDefault(); api.onScroll(-e.deltaY * api.dpr); }, { passive: false });
+    const end = (e, cancel) => {
+      if (e.pointerId === menuId) {
+        const p = pos(e); menuId = null;
+        if (pend) { const b = pend; pend = null; if (!cancel && hit(b, p)) b.fn(); } else api.onRelease(p.x, p.y);
+        return;
+      }
+      if (e.pointerId === joy.id) { joy.active = false; joy.id = null; }
+    };
+    canvas.addEventListener('pointerup', e => end(e, false));
+    canvas.addEventListener('pointercancel', e => end(e, true));
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      if (isBlocked()) { api.onScroll(-e.deltaY * api.dpr); return; }
+      wheelAcc += e.deltaY;
+      if (Math.abs(wheelAcc) >= 40) { api.onWheel(Math.sign(wheelAcc)); wheelAcc = 0; }
+    }, { passive: false });
     canvas.addEventListener('contextmenu', e => e.preventDefault());
   };
 
@@ -145,7 +165,7 @@ class Player {
     if (this.moving) {
       this.fx = dx; this.fy = dy;
       if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
-      const s = SPEED * dt;
+      const s = SPEED * speedMul * dt;
       const nx = this.x + dx * s; if (!World.hits(nx - 5, this.y - 6, 10, 6)) this.x = nx;
       const ny = this.y + dy * s; if (!World.hits(this.x - 5, ny - 6, 10, 6)) this.y = ny;
       this.anim += dt;
@@ -167,10 +187,18 @@ class Player {
 
 
 // ===================== MAIN =====================
-const VERSION = '0.1.2', GAME = 'Windhaven Cove';
+const VERSION = '0.1.3', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.1.3', t: 'Controls, tooltips, saving, dev kit', c: [
+    'Mouse wheel scrolls through the hotbar (wraps from 1 to 0); clicks and number keys still work',
+    'Inventory: drag and drop to move items; tap an item to see its tooltip (description and value), then tap another slot to move it',
+    'Hold a stack (press and hold, or hold left click) to pick up half, then drag it to an empty slot',
+    'Your selected hotbar item now appears in the player\'s hands; tap the active hotbar slot again for its tooltip',
+    'Game saves automatically (inventory, backpack tier, position, zoom) and loads when you return',
+    'New Dev Kit in the pause menu: debug overlay, test items, backpack tier, walk speed, teleports, reset game',
+    'Zoom now shows as 1/4 to 4/4 only'] },
   { v: '0.1.2', t: 'Inventory, pause menu, iPhone fixes', c: [
     '10-slot hotbar (tap a slot or press 1-0) and a bag button',
     'Inventory panel with backpack tiers (10/20/30/40 slots), stacks up to 99, tap to move or swap',
@@ -231,10 +259,16 @@ function setZoom(d) {
 addEventListener('resize', resize); resize();
 
 // ---------- items and inventory ----------
+const CURRENCY = 'g'; // placeholder currency symbol
 const ITEMS = {
-  axe: { n: 'Axe', max: 1 }, pickaxe: { n: 'Pickaxe', max: 1 }, watering_can: { n: 'Watering Can', max: 1 },
-  wood: { n: 'Wood', max: 99 }, stone: { n: 'Stone', max: 99 }, seeds: { n: 'Turnip Seeds', max: 99 },
-  turnip: { n: 'Turnip', max: 99 }, fish: { n: 'Fish', max: 99 }
+  axe: { n: 'Axe', max: 1, d: 'A sturdy axe for chopping wood.' },
+  pickaxe: { n: 'Pickaxe', max: 1, d: 'Breaks rocks and ore.' },
+  watering_can: { n: 'Watering Can', max: 1, d: 'Waters your crops.' },
+  wood: { n: 'Wood', max: 99, d: 'Basic building material.', v: 2 },
+  stone: { n: 'Stone', max: 99, d: 'Good for building and crafting.', v: 2 },
+  seeds: { n: 'Turnip Seeds', max: 99, d: 'Plant in tilled soil.', v: 5 },
+  turnip: { n: 'Turnip', max: 99, d: 'A crisp, fresh root vegetable.', v: 35 },
+  fish: { n: 'Fish', max: 99, d: 'Caught fresh from the sea.', v: 30 }
 };
 // placeholder 8x8 pixel icons (swap for real art later)
 const ICONS = {
@@ -247,9 +281,10 @@ const ICONS = {
   turnip: { p: { g: '#3f9a45', p: '#c04fa0', w: '#f0e6e6' }, m: ['..g.g...', '...g....', '..pppp..', '.pppppp.', '.wwwwww.', '..wwww..', '...ww...', '........'] },
   fish: { p: { f: '#7fd0e6', e: '#111111' }, m: ['........', '...ff..f', '.fffffff', 'fefffff.', '.fffffff', '...ff..f', '........', '........'] }
 };
-const MAXSLOTS = 40, HOTBAR = 10;
+const MAXSLOTS = 40, HOTBAR = 10, HOLD_MS = 450;
 const slots = new Array(MAXSLOTS).fill(null);   // slots 0-9 = hotbar, 10+ = backpack rows
-let tier = 0, active = 0, selSlot = -1;          // tier 0 = hotbar only ... tier 3 = 40 slots
+let tier = 0, active = 0, selSlot = -1, speedMul = 1, hotTipT = 0;   // tier 0 = hotbar only ... tier 3 = 40 slots
+const SPEEDS = [0.5, 1, 1.5, 2, 3];
 const unlocked = () => HOTBAR * (tier + 1);
 
 function addItem(id, n) {
@@ -258,7 +293,7 @@ function addItem(id, n) {
   for (let i = 0; i < u && n > 0; i++) { if (!slots[i]) { const a = Math.min(max, n); slots[i] = { id, n: a }; n -= a; } }
   return n; // leftover that didn't fit
 }
-function slotTap(i) {
+function slotTap(i) {   // tap-to-move: select an item, then tap another slot
   if (selSlot < 0) { if (slots[i]) selSlot = i; return; }
   if (selSlot === i) { selSlot = -1; return; }
   const a = slots[selSlot], b = slots[i];
@@ -274,20 +309,113 @@ function setTier(t) {
 function addTestItems() { [['axe', 1], ['pickaxe', 1], ['watering_can', 1], ['wood', 60], ['stone', 60], ['seeds', 30], ['turnip', 20], ['fish', 5]].forEach(([id, n]) => addItem(id, n)); }
 function clearItems() { slots.fill(null); selSlot = -1; }
 
+// ---- drag and drop / hold-to-split ----
+const drag = { down: false, from: -1, x: 0, y: 0, sx: 0, sy: 0, t: 0, moved: false, held: null, mode: '', touch: false };
+let invLayout = null;
+function slotRect(i) {
+  const L = invLayout, r = Math.floor(i / 10), c = i % 10;
+  return { x: L.px + L.pad + c * (L.size + L.gap), y: L.py + L.hdr + r * (L.size + L.gap), s: L.size };
+}
+function slotAt(x, y) {
+  if (!invLayout) return -1;
+  for (let i = 0; i < unlocked(); i++) { const r = slotRect(i); if (x >= r.x && x <= r.x + r.s && y >= r.y && y <= r.y + r.s) return i; }
+  return -1;
+}
+function dragReturn() {   // put a carried item/half-stack back where it came from
+  if (drag.held) {
+    if (drag.mode === 'split') { if (slots[drag.from]) slots[drag.from].n += drag.held.n; else slots[drag.from] = { ...drag.held }; }
+    else slots[drag.from] = drag.held;
+  }
+  drag.held = null; drag.down = false; drag.mode = '';
+}
+function dropHeld(i) {
+  const h = drag.held, f = drag.from; if (!h) return;
+  const max = ITEMS[h.id].max;
+  if (i < 0 || i === f) { dragReturn(); return; }
+  const t = slots[i];
+  if (!t) slots[i] = h;
+  else if (t.id === h.id && max > 1) {
+    const m = Math.min(max - t.n, h.n); t.n += m;
+    if (h.n - m > 0) { drag.held = { id: h.id, n: h.n - m }; dragReturn(); return; }
+  } else if (drag.mode === 'drag') { slots[f] = t; slots[i] = h; }
+  else { dragReturn(); return; }
+  drag.held = null; drag.mode = ''; drag.down = false;
+}
+function tickDrag() {   // hold a stack for HOLD_MS to pick up half
+  if (!drag.down || drag.held || drag.moved || drag.from < 0) return;
+  const it = slots[drag.from];
+  if (it && it.n >= 2 && performance.now() - drag.t >= HOLD_MS) {
+    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take }; drag.mode = 'split'; selSlot = -1;
+  }
+}
+Input.onPress = (x, y, type) => {
+  if (!invOpen || paused) return;
+  Object.assign(drag, { down: true, from: slotAt(x, y), x, y, sx: x, sy: y, t: performance.now(), moved: false, held: null, mode: '', touch: type === 'touch' });
+};
+Input.onMove = (x, y) => {
+  if (!drag.down) return;
+  drag.x = x; drag.y = y;
+  if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 8 * dpr) {
+    drag.moved = true;
+    if (!drag.held && drag.from >= 0 && slots[drag.from]) { drag.held = slots[drag.from]; slots[drag.from] = null; drag.mode = 'drag'; selSlot = -1; }
+  }
+};
+Input.onRelease = (x, y) => {
+  if (!drag.down) return;
+  drag.down = false;
+  if (drag.held) { dropHeld(slotAt(x, y)); return; }
+  if (!drag.moved) { const i = slotAt(x, y); if (i >= 0 && i === drag.from) slotTap(i); else selSlot = -1; }
+};
+
+// ---- save / load ----
+const SAVE_KEY = 'windhaven_cove_save';
+function saveGame() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: VERSION, slots, tier, active, zoomIdx, x: Math.round(player.x), y: Math.round(player.y) })); } catch (e) {}
+}
+function loadGame() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY); if (!raw) return;
+    const d = JSON.parse(raw);
+    if (Array.isArray(d.slots)) for (let i = 0; i < MAXSLOTS; i++) {
+      const s = d.slots[i];
+      slots[i] = (s && ITEMS[s.id] && Number.isInteger(s.n) && s.n >= 1) ? { id: s.id, n: Math.min(s.n, ITEMS[s.id].max) } : null;
+    }
+    if (Number.isInteger(d.tier)) tier = Math.max(0, Math.min(3, d.tier));
+    if (Number.isInteger(d.active) && d.active >= 0 && d.active < HOTBAR) active = d.active;
+    if (Number.isInteger(d.zoomIdx) && d.zoomIdx >= 0 && d.zoomIdx < ZOOMS.length) zoomIdx = d.zoomIdx;
+    if (Number.isFinite(d.x) && Number.isFinite(d.y) && !World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; }
+  } catch (e) {}
+}
+function teleport(x, y) {
+  if (World.hits(x - 5, y - 6, 10, 6)) { x = World.spawn.x; y = World.spawn.y; }
+  player.x = x; player.y = y; snapCam();
+}
+function resetGame() {
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1;
+  teleport(World.spawn.x, World.spawn.y); resize(); saveGame();
+}
+loadGame(); resize();
+
 // ---------- menus ----------
-function pauseGame() { if (!paused) { paused = true; pauseView = 'main'; invOpen = false; selSlot = -1; Input.reset(); } }
-function toggleInv() { if (paused) return; invOpen = !invOpen; selSlot = -1; Input.reset(); }
+let resetArm = false;
+function cancelMenus() { dragReturn(); selSlot = -1; hotTipT = 0; resetArm = false; Input.reset(); }
+function pauseGame() { if (!paused) { paused = true; pauseView = 'main'; invOpen = false; cancelMenus(); saveGame(); } }
+function toggleInv() { if (paused) return; invOpen = !invOpen; cancelMenus(); }
+function openView(v) { pauseView = v; clScroll = 0; resetArm = false; }
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
 addEventListener('blur', pauseGame);
+addEventListener('pagehide', saveGame);
 Input.attach(canvas, () => ui, () => paused || invOpen);
-Input.onScroll = dy => { if (paused && pauseView === 'log') clScroll += dy; };
+Input.onScroll = dy => { if (paused && (pauseView === 'log' || pauseView === 'dev')) clScroll += dy; };
+Input.onWheel = d => { if (!paused && !invOpen) { active = (active + d + HOTBAR) % HOTBAR; hotTipT = 0; } };
 Input.onKey = code => {
   if (code === 'Backquote' || code === 'F3') debug = !debug;
   else if (code === 'KeyP') { paused ? (paused = false) : pauseGame(); }
   else if (code === 'Escape') {
-    if (paused) { pauseView === 'log' ? (pauseView = 'main') : (paused = false); } else if (invOpen) toggleInv(); else pauseGame();
+    if (paused) { pauseView !== 'main' ? openView('main') : (paused = false); } else if (invOpen) toggleInv(); else pauseGame();
   } else if (code === 'KeyI' || code === 'Tab') toggleInv();
-  else if (/^Digit[0-9]$/.test(code) && !paused && !invOpen) active = (+code[5] + 9) % 10;
+  else if (/^Digit[0-9]$/.test(code) && !paused && !invOpen) { active = (+code[5] + 9) % 10; hotTipT = 0; }
 };
 
 function update(dt) {
@@ -362,7 +490,7 @@ function txt(s, x, y, size, color, align = 'left', bold = false) {
   ctx.font = `${bold ? 'bold ' : ''}${Math.round(size)}px monospace`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
 }
 function btn(x, y, w, h, label, fn, o = {}) {
-  ui.push({ x, y, w, h, fn });
+  ui.push({ x, y, w, h, fn, tap: o.tap });
   ctx.fillStyle = o.bg || 'rgba(20,30,45,.88)'; ctx.fillRect(x, y, w, h);
   ctx.lineWidth = 2 * dpr; ctx.strokeStyle = o.bd || 'rgba(255,255,255,.5)'; ctx.strokeRect(x, y, w, h);
   if (label) txt(label, x + w / 2, y + h / 2, o.fs || 14 * dpr, '#fff', 'center', true);
@@ -390,6 +518,12 @@ function drawSlot(i, x, y, s, o = {}) {
   if (o.num != null) txt(String(o.num), x + 3 * dpr, y + s * 0.17, s * 0.24, 'rgba(255,255,255,.7)');
 }
 
+function tipLines(it) {
+  const d = ITEMS[it.id], L = [{ t: d.n + (it.n > 1 ? `  x${it.n}` : ''), c: '#ffd75e', b: true }, { t: d.d, c: '#fff' }];
+  if (d.v != null) L.push({ t: `Value: ${d.v}${CURRENCY}`, c: '#9be89b' });
+  return L;
+}
+const by = (hy, size, f) => hy + size * f;
 function drawHUD() {
   const W = canvas.width, H = canvas.height, s = 44 * dpr, y = safe.t + 12 * dpr;
   const xD = W - safe.r - s - 12 * dpr, xP = xD - s - 8 * dpr;
@@ -402,43 +536,50 @@ function drawHUD() {
   for (let i = 0; i < HOTBAR; i++) {
     const x = x0 + i * (size + gap);
     drawSlot(i, x, hy, size, { act: i === active, num: (i + 1) % 10 });
-    ui.push({ x, y: hy, w: size, h: size, fn: () => { active = i; } });
+    ui.push({ x, y: hy, w: size, h: size, fn: () => { if (i === active && slots[i]) hotTipT = hotTipT > 0 ? 0 : 3; else { active = i; hotTipT = 0; } } });
   }
   const bx = x0 + 10 * size + 9 * gap + 3 * gap;
   btn(bx, hy, size, size, '', toggleInv, { bg: 'rgba(110,70,30,.9)' });
   ctx.fillStyle = '#c9a26b'; ctx.fillRect(bx + size * 0.22, by(hy, size, 0.3), size * 0.56, size * 0.46);
   ctx.fillStyle = '#8a5a35'; ctx.fillRect(bx + size * 0.22, by(hy, size, 0.3), size * 0.56, size * 0.12); ctx.fillRect(bx + size * 0.4, by(hy, size, 0.52), size * 0.2, size * 0.14);
-  const hot = slots[active]; if (hot) txt(ITEMS[hot.id].n, W / 2, hy - 12 * dpr, 12 * dpr, '#fff', 'center', true);
+  const hot = slots[active];
+  if (hot && hotTipT > 0) {   // floating tooltip for the active hotbar item
+    const L = tipLines(hot); ctx.font = `bold ${12 * dpr}px monospace`;
+    const w = Math.min(W - 20 * dpr, Math.max(...L.map(l => ctx.measureText(l.t).width)) + 20 * dpr), lh = 16 * dpr, h = L.length * lh + 10 * dpr;
+    const tx = Math.max(8 * dpr, Math.min(W - w - 8 * dpr, x0 + active * (size + gap) + size / 2 - w / 2)), ty = hy - h - 8 * dpr;
+    panel(tx, ty, w, h); L.forEach((l, i) => txt(l.t, tx + 10 * dpr, ty + 5 * dpr + (i + 0.5) * lh, 12 * dpr, l.c, 'left', l.b));
+  } else if (hot) txt(ITEMS[hot.id].n, W / 2, hy - 12 * dpr, 12 * dpr, '#fff', 'center', true);
 
   txt(`${GAME} v${VERSION}`, safe.l + 12 * dpr, safe.t + 16 * dpr, 11 * dpr, 'rgba(255,255,255,.7)');
   if (debug) {
-    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}`];
-    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 30 * dpr, 210 * dpr, (lines.length * 15 + 8) * dpr);
+    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`];
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 30 * dpr, 230 * dpr, (lines.length * 15 + 8) * dpr);
     lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (44 + i * 15) * dpr, 11 * dpr, '#fff'));
   }
   if (hint > 0) { ctx.globalAlpha = Math.min(1, hint); txt('Touch and drag to move  |  WASD / arrows', W / 2, hy - (hot ? 32 : 14) * dpr, 12 * dpr, '#fff', 'center'); ctx.globalAlpha = 1; }
 }
-const by = (hy, size, f) => hy + size * f;
 
 function drawInventory() {
   dim();
-  const { size, gap } = slotMetrics(), rows = unlocked() / 10, pad = 12 * dpr, hdr = 36 * dpr, ftr = (debug ? 62 : 34) * dpr;
+  const { size, gap } = slotMetrics(), rows = unlocked() / 10, pad = 12 * dpr, hdr = 36 * dpr, ftr = 66 * dpr;
   const pw = 10 * size + 9 * gap + 2 * pad, ph = hdr + rows * (size + gap) - gap + ftr + pad;
   const px = (canvas.width - pw) / 2, py = Math.max(safe.t + 8 * dpr, (canvas.height - ph) / 2);
+  invLayout = { px, py, pad, hdr, size, gap, rows };
   panel(px, py, pw, ph);
   txt(`Backpack  ${unlocked()}/${MAXSLOTS} slots`, px + pad, py + hdr / 2 + 2 * dpr, 14 * dpr, '#fff', 'left', true);
   btn(px + pw - pad - 32 * dpr, py + 4 * dpr, 32 * dpr, 30 * dpr, 'X', toggleInv);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < 10; c++) {
-    const i = r * 10 + c, x = px + pad + c * (size + gap), y = py + hdr + r * (size + gap);
-    drawSlot(i, x, y, size, { sel: i === selSlot, num: r === 0 ? (c + 1) % 10 : null });
-    ui.push({ x, y, w: size, h: size, fn: () => slotTap(i) });
-  }
-  const fy = py + hdr + rows * (size + gap) - gap + 8 * dpr, it = slots[selSlot];
-  txt(it ? `${ITEMS[it.id].n} x${it.n}  - tap another slot to move` : 'Tap an item, then another slot to move or swap', px + pad, fy + 8 * dpr, 11 * dpr, '#cfd8e3');
-  if (debug) {
-    const bw = (pw - 2 * pad - 3 * gap) / 4, by2 = fy + 22 * dpr;
-    [['+Items', addTestItems], ['Tier -', () => setTier(tier - 1)], ['Tier +', () => setTier(tier + 1)], ['Clear', clearItems]]
-      .forEach(([l, f], i) => btn(px + pad + i * (bw + gap), by2, bw, 28 * dpr, l, f, { fs: 12 * dpr, bg: 'rgba(60,90,60,.9)' }));
+  for (let i = 0; i < unlocked(); i++) { const r = slotRect(i); drawSlot(i, r.x, r.y, size, { sel: i === selSlot, num: i < HOTBAR ? (i + 1) % 10 : null }); }
+  const fy = py + hdr + rows * (size + gap) - gap + 10 * dpr, it = slots[selSlot];
+  if (it && !drag.held) tipLines(it).forEach((l, i) => txt(l.t, px + pad, fy + (i + 0.5) * 15 * dpr, 11 * dpr, l.c, 'left', l.b));
+  else txt('Tap: select  |  Drag: move  |  Hold stack: split', px + pad, fy + 8 * dpr, 11 * dpr, '#cfd8e3');
+  if (drag.held) {   // carried item follows the pointer; target slot highlighted
+    const ti = slotAt(drag.x, drag.y);
+    if (ti >= 0) { const r = slotRect(ti); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#ffd75e'; ctx.strokeRect(r.x, r.y, r.s, r.s); }
+    const s2 = size * 1.1, hx = drag.x - s2 / 2, hy2 = drag.y - s2 / 2 - (drag.touch ? size * 0.9 : 0);
+    ctx.globalAlpha = 0.92; ctx.fillStyle = 'rgba(20,30,45,.9)'; ctx.fillRect(hx, hy2, s2, s2); ctx.strokeStyle = '#ffd75e'; ctx.lineWidth = 2 * dpr; ctx.strokeRect(hx, hy2, s2, s2);
+    drawIcon(drag.held.id, hx, hy2, s2);
+    if (drag.held.n > 1) txt(String(drag.held.n), hx + s2 - 3 * dpr, hy2 + s2 * 0.8, s2 * 0.26, '#fff', 'right', true);
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -464,31 +605,64 @@ function changelogContent(x, y, w, draw) {
 function drawPause() {
   dim();
   const W = canvas.width, H = canvas.height, m = 12 * dpr, availW = W - safe.l - safe.r - 2 * m;
-  if (pauseView === 'log') {
+  if (pauseView !== 'main') {   // scrollable sub-screens: changelog and dev kit
     const pw = Math.min(availW, 460 * dpr), ph = Math.min(H - safe.t - safe.b - 2 * m, 560 * dpr), px = (W - pw) / 2, py = (H - ph) / 2;
     panel(px, py, pw, ph);
-    txt('CHANGELOG', px + 14 * dpr, py + 26 * dpr, 16 * dpr, '#fff', 'left', true);
-    btn(px + pw - 84 * dpr - 12 * dpr, py + 8 * dpr, 84 * dpr, 36 * dpr, 'Back', () => { pauseView = 'main'; });
+    txt(pauseView === 'log' ? 'CHANGELOG' : 'DEV KIT', px + 14 * dpr, py + 26 * dpr, 16 * dpr, '#fff', 'left', true);
+    btn(px + pw - 84 * dpr - 12 * dpr, py + 8 * dpr, 84 * dpr, 36 * dpr, 'Back', () => openView('main'));
     const vx = px + 14 * dpr, vy = py + 56 * dpr, cw = pw - 28 * dpr, chh = ph - 56 * dpr - 12 * dpr;
-    const total = changelogContent(0, 0, cw, false), maxS = Math.max(0, total - chh);
-    clScroll = Math.min(0, Math.max(-maxS, clScroll));
-    ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
-    changelogContent(vx, vy + clScroll, cw, true); ctx.restore();
-    if (maxS > 0) txt('drag or scroll for more', px + pw / 2, py + ph - 8 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
-    return;
+    if (pauseView === 'log') {
+      const total = changelogContent(0, 0, cw, false), maxS = Math.max(0, total - chh);
+      clScroll = Math.min(0, Math.max(-maxS, clScroll));
+      ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
+      changelogContent(vx, vy + clScroll, cw, true); ctx.restore();
+      if (maxS > 0) txt('drag or scroll for more', px + pw / 2, py + ph - 8 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
+      return;
+    }
+    drawDev(vx, vy, cw, chh); return;
   }
-  const pw = Math.min(availW, 360 * dpr), bh = 46 * dpr, g = 12 * dpr, ph = 50 * dpr + 3 * (bh + g) + 34 * dpr;
+  const pw = Math.min(availW, 360 * dpr), bh = 46 * dpr, g = 12 * dpr, ph = 50 * dpr + 4 * (bh + g) + 34 * dpr;
   const px = (W - pw) / 2, py = (H - ph) / 2; let y = py + 50 * dpr;
   panel(px, py, pw, ph);
   txt('PAUSED', W / 2, py + 28 * dpr, 20 * dpr, '#fff', 'center', true);
   btn(px + g, y, pw - 2 * g, bh, 'Resume', () => { paused = false; }, { bg: 'rgba(40,110,60,.95)' }); y += bh + g;
   btn(px + g, y, bh, bh, '-', () => setZoom(-1)); btn(px + pw - g - bh, y, bh, bh, '+', () => setZoom(1));
-  txt(`Zoom ${zoomIdx + 1}/${ZOOMS.length}  (${scale}x)`, W / 2, y + bh / 2, 14 * dpr, '#fff', 'center', true); y += bh + g;
-  btn(px + g, y, pw - 2 * g, bh, 'Changelog', () => { pauseView = 'log'; clScroll = 0; }); y += bh + g;
+  txt(`Zoom ${zoomIdx + 1}/${ZOOMS.length}`, W / 2, y + bh / 2, 14 * dpr, '#fff', 'center', true); y += bh + g;
+  btn(px + g, y, pw - 2 * g, bh, 'Changelog', () => openView('log')); y += bh + g;
+  btn(px + g, y, pw - 2 * g, bh, 'Dev Kit', () => openView('dev'), { bg: 'rgba(60,90,60,.9)' }); y += bh + g;
   txt(`${GAME} v${VERSION}`, W / 2, y + 8 * dpr, 11 * dpr, 'rgba(255,255,255,.6)', 'center');
 }
 
+// Dev kit: test tools (to be hidden before release). Buttons fire on release so scrolling the list won't trigger them.
+function drawDev(vx, vy, cw, chh) {
+  const bh = 42 * dpr, g = 8 * dpr, rows = 8, total = rows * (bh + g);
+  clScroll = Math.min(0, Math.max(-Math.max(0, total - chh), clScroll));
+  ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
+  let cy = vy + clScroll;
+  const o = { tap: true, fs: 13 * dpr }, half = (cw - g) / 2, third = (cw - 2 * g) / 3, sq = bh;
+  const reg = () => { if (!(cy + bh / 2 > vy && cy + bh / 2 < vy + chh)) ui.pop(); };   // only tappable while visible
+  const B = (x, w, label, fn, extra = {}) => { btn(x, cy, w, bh, label, fn, { ...o, ...extra }); reg(); };
+  const stepper = (label, minus, plus) => { B(vx, sq, '-', minus); B(vx + cw - sq, sq, '+', plus); txt(label, vx + cw / 2, cy + bh / 2, 13 * dpr, '#fff', 'center', true); };
+  B(vx, cw, `Debug overlay: ${debug ? 'ON' : 'OFF'}`, () => { debug = !debug; }, { bg: debug ? 'rgba(40,110,60,.95)' : undefined }); cy += bh + g;
+  B(vx, half, 'Add test items', addTestItems); B(vx + half + g, half, 'Clear items', clearItems); cy += bh + g;
+  stepper(`Backpack: ${unlocked()} slots`, () => setTier(tier - 1), () => setTier(tier + 1)); cy += bh + g;
+  stepper(`Walk speed: ${speedMul}x`, () => { speedMul = SPEEDS[Math.max(0, SPEEDS.indexOf(speedMul) - 1)]; }, () => { speedMul = SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speedMul) + 1)]; }); cy += bh + g;
+  txt('Teleport', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
+  B(vx, third, 'Spawn', () => teleport(World.spawn.x, World.spawn.y)); B(vx + third + g, third, 'Farm', () => teleport((World.FARM.x + World.FARM.w / 2) * TILE, (World.FARM.y + World.FARM.h / 2) * TILE)); B(vx + 2 * (third + g), third, 'Town', () => teleport((World.TOWN.x + World.TOWN.w / 2) * TILE, (World.TOWN.y + 1.5) * TILE)); cy += bh + g;
+  B(vx, cw, resetArm ? 'Tap again to confirm reset' : 'Reset game (deletes save)', () => { if (resetArm) { resetGame(); resetArm = false; } else resetArm = true; }, { bg: resetArm ? 'rgba(150,40,40,.95)' : undefined }); cy += bh + g;
+  txt(`Save key: ${SAVE_KEY}`, vx, cy + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.45)');
+  ctx.restore();
+  if (total > chh) txt('drag or scroll for more', vx + cw / 2, vy + chh + 4 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
+}
+
 // ---------- render ----------
+function drawHeld() {   // selected hotbar item shown in the player's hands (1 icon pixel = 1 world pixel)
+  const it = slots[active], ic = it && ICONS[it.id]; if (!ic) return;
+  const side = player.fx < 0 ? -1 : 1, bob = player.moving && Math.floor(player.anim * 8) % 2 ? 1 : 0;
+  const hx = Math.round(player.x) + (player.fx === 0 ? 5 : side * 6) - 4, hy = Math.round(player.y) - 12 + bob;
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const ch = ic.m[r][c]; if (ch !== '.') { ctx.fillStyle = ic.p[ch]; ctx.fillRect(hx + c, hy + r, 1, 1); } }
+}
+
 function render(time) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#10304a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -501,7 +675,7 @@ function render(time) {
   const list = [player];  // depth sort: drawn in order of bottom edge
   for (const o of World.objs) if (o.x + o.w + 2 >= x0 && o.x - 2 <= x1 && o.y + o.h + 4 >= y0 && o.y - 2 <= y1) list.push(o);
   list.sort((a, b) => a.sy - b.sy);
-  for (const e of list) e === player ? player.draw(ctx) : drawObj(e);
+  for (const e of list) { if (e === player) { player.draw(ctx); drawHeld(); } else drawObj(e); }
   if (debug) drawDebugWorld();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0); ui = [];
@@ -516,11 +690,13 @@ function render(time) {
 }
 
 // ---------- fixed-timestep loop ----------
-const STEP = 1 / 60; let last = performance.now(), acc = 0;
+const STEP = 1 / 60; let last = performance.now(), acc = 0, saveT = 0;
 function frame(now) {
-  acc += Math.min(0.25, (now - last) / 1000); last = now;
+  const dtr = Math.min(0.25, (now - last) / 1000); last = now; acc += dtr;
   if (paused || invOpen) acc = 0;
   while (acc >= STEP) { update(STEP); acc -= STEP; }
+  tickDrag(); hotTipT = Math.max(0, hotTipT - dtr);
+  if (!paused) { saveT += dtr; if (saveT >= 3) { saveT = 0; saveGame(); } }
   render(now / 1000);
   frames++; if (now - fpsT >= 1000) { fps = frames; frames = 0; fpsT = now; }
   requestAnimationFrame(frame);
