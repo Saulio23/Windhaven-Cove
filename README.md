@@ -8,6 +8,7 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 ## Controls
 - Touch: drag anywhere to move (floating joystick, 8 directions); tap hotbar slots; bag button opens the inventory
 - Keyboard/mouse: WASD / arrows move, 1-0 or mouse wheel for the hotbar, I inventory, P or Esc pause
+- Use: USE button, Space/E/Enter or click; hold to repeat
 - Inventory: tap an item for its tooltip, tap another slot to move it; drag and drop; hold a stack (touch or left click) to pick up half
 - Debug overlay: DBG button or ` / F3. Dev Kit: pause menu
 
@@ -15,6 +16,11 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 `index.html`, `game.js`, `style.css`, `manifest.json`, `README.md`, `assets/`
 
 ## Changelog
+### v0.1.4 - Tools and resource gathering
+- USE button (touch) / Space, E, Enter or mouse click (desktop); facing tile highlight
+- Axe chops trees (wood), pickaxe breaks rocks (stone); drops are picked up by walking near them
+- Trees and rocks regrow; new tool items: shovel, hoe, watering can (not usable yet)
+- Dev Kit: instant break, regrow speed, regrow all, reset map
 ### v0.1.3 - Controls, tooltips, saving, dev kit
 - Mouse wheel cycles the hotbar; drag and drop in the inventory; hold a stack to pick up half
 - Tooltips (description and value), selected item shown in the player's hands

@@ -4,21 +4,22 @@
 const Input = (() => {
   const keys = {};
   const joy = { id: null, ox: 0, oy: 0, x: 0, y: 0, active: false };
-  const KEYMAP = { KeyW: 'u', ArrowUp: 'u', KeyS: 'd', ArrowDown: 'd', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r' };
-  const api = { dpr: 1, joy, onKey: () => {}, onScroll: () => {}, onWheel: () => {}, onPress: () => {}, onMove: () => {}, onRelease: () => {} };
+  const KEYMAP = { KeyW: 'u', ArrowUp: 'u', KeyS: 'd', ArrowDown: 'd', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r', Space: 'a', KeyE: 'a', Enter: 'a' };
+  const api = { dpr: 1, joy, onKey: () => {}, onScroll: () => {}, onWheel: () => {}, onPress: () => {}, onMove: () => {}, onRelease: () => {}, actionLatch: false, btnHeld: false };
 
   addEventListener('keydown', e => {
-    if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); return; }
+    if (KEYMAP[e.code]) { if (KEYMAP[e.code] === 'a') api.actionLatch = true; keys[KEYMAP[e.code]] = true; e.preventDefault(); return; }
     if (!e.repeat) api.onKey(e.code);
     if (['Backquote', 'F3', 'Escape', 'Tab'].includes(e.code)) e.preventDefault();
   });
   addEventListener('keyup', e => { if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false; });
-  api.reset = () => { for (const k in keys) keys[k] = false; joy.active = false; joy.id = null; };
+  api.reset = () => { for (const k in keys) keys[k] = false; joy.active = false; joy.id = null; api.actionLatch = false; api.btnHeld = false; };
+  api.consumeAction = () => { const r = api.actionLatch || keys.a || api.btnHeld; api.actionLatch = false; return r; };
   addEventListener('blur', api.reset);
   api.radius = () => 50 * api.dpr;
 
   api.attach = (canvas, getButtons, isBlocked) => {
-    let menuId = null, lastX = 0, lastY = 0, sx = 0, sy = 0, pend = null, wheelAcc = 0;
+    let menuId = null, lastX = 0, lastY = 0, sx = 0, sy = 0, pend = null, wheelAcc = 0, btnId = null;
     const pos = e => {
       const r = canvas.getBoundingClientRect();
       return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
@@ -28,13 +29,14 @@ const Input = (() => {
       const p = pos(e);
       for (const b of getButtons()) {
         if (!hit(b, p)) continue;
+        if (b.hold) { canvas.setPointerCapture(e.pointerId); btnId = e.pointerId; api.btnHeld = true; api.actionLatch = true; return; }
         if (b.tap) { canvas.setPointerCapture(e.pointerId); menuId = e.pointerId; sx = lastX = p.x; sy = lastY = p.y; pend = b; return; } // fires on release if not dragged
         b.fn(); return;
       }
       canvas.setPointerCapture(e.pointerId);
       if (isBlocked()) { menuId = e.pointerId; sx = lastX = p.x; sy = lastY = p.y; pend = null; api.onPress(p.x, p.y, e.pointerType); return; }
       if (joy.active) return;
-      Object.assign(joy, { id: e.pointerId, ox: p.x, oy: p.y, x: p.x, y: p.y, active: true });
+      Object.assign(joy, { id: e.pointerId, ox: p.x, oy: p.y, x: p.x, y: p.y, active: true, t: performance.now(), type: e.pointerType });
     });
     canvas.addEventListener('pointermove', e => {
       if (e.pointerId === menuId) {
@@ -55,7 +57,11 @@ const Input = (() => {
         if (pend) { const b = pend; pend = null; if (!cancel && hit(b, p)) b.fn(); } else api.onRelease(p.x, p.y);
         return;
       }
-      if (e.pointerId === joy.id) { joy.active = false; joy.id = null; }
+      if (e.pointerId === btnId) { btnId = null; api.btnHeld = false; return; }
+      if (e.pointerId === joy.id) {
+        if (!cancel && joy.type === 'mouse' && performance.now() - joy.t < 250 && Math.hypot(joy.x - joy.ox, joy.y - joy.oy) < 8 * api.dpr) api.actionLatch = true; // mouse click = use
+        joy.active = false; joy.id = null;
+      }
     };
     canvas.addEventListener('pointerup', e => end(e, false));
     canvas.addEventListener('pointercancel', e => end(e, true));
@@ -145,7 +151,7 @@ const World = (() => {
       for (let tx = Math.floor(bx / TILE); tx <= Math.floor((bx + bw - 1) / TILE); tx++)
         if (at(tx, ty) <= T.SHALLOW) return true;
     const r = { x: bx, y: by, w: bw, h: bh };
-    for (const o of objs) if (overlap(r, o.hb)) return true;
+    for (const o of objs) if (!o.gone && overlap(r, o.hb)) return true;
     return false;
   };
 
@@ -187,10 +193,18 @@ class Player {
 
 
 // ===================== MAIN =====================
-const VERSION = '0.1.3', GAME = 'Windhaven Cove';
+const VERSION = '0.1.4', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.1.4', t: 'Tools and resource gathering', c: [
+    'USE button on touch (hold to repeat); Space, E, Enter or a mouse click on desktop',
+    'Facing tile highlight when holding a tool (green when it can hit something)',
+    'Axe chops trees for wood and pickaxe breaks rocks for stone, with a swing and hit shake',
+    'Drops land on the ground and are picked up by walking near them',
+    'Trees and rocks regrow over time',
+    'New tools: shovel, hoe and watering can (items only for now)',
+    'Dev Kit: instant break, regrow speed, regrow all, reset map'] },
   { v: '0.1.3', t: 'Controls, tooltips, saving, dev kit', c: [
     'Mouse wheel scrolls through the hotbar (wraps from 1 to 0); clicks and number keys still work',
     'Inventory: drag and drop to move items; tap an item to see its tooltip (description and value), then tap another slot to move it',
@@ -261,9 +275,11 @@ addEventListener('resize', resize); resize();
 // ---------- items and inventory ----------
 const CURRENCY = 'g'; // placeholder currency symbol
 const ITEMS = {
-  axe: { n: 'Axe', max: 1, d: 'A sturdy axe for chopping wood.' },
-  pickaxe: { n: 'Pickaxe', max: 1, d: 'Breaks rocks and ore.' },
-  watering_can: { n: 'Watering Can', max: 1, d: 'Waters your crops.' },
+  axe: { n: 'Axe', max: 1, d: 'Chops trees for wood.' },
+  pickaxe: { n: 'Pickaxe', max: 1, d: 'Breaks rocks for stone.' },
+  shovel: { n: 'Shovel', max: 1, d: 'Digs up treasure. (Coming later)' },
+  hoe: { n: 'Hoe', max: 1, d: 'Tills soil for planting. (Coming soon)' },
+  watering_can: { n: 'Watering Can', max: 1, d: 'Waters your crops. (Coming soon)' },
   wood: { n: 'Wood', max: 99, d: 'Basic building material.', v: 2 },
   stone: { n: 'Stone', max: 99, d: 'Good for building and crafting.', v: 2 },
   seeds: { n: 'Turnip Seeds', max: 99, d: 'Plant in tilled soil.', v: 5 },
@@ -272,6 +288,8 @@ const ITEMS = {
 };
 // placeholder 8x8 pixel icons (swap for real art later)
 const ICONS = {
+  shovel: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['...cc...', '..cccc..', '..cccc..', '...cc...', '...h....', '...h....', '...h....', '...h....'] },
+  hoe: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['.cccc...', '....c...', '....h...', '....h...', '...h....', '...h....', '..h.....', '..h.....'] },
   axe: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['..ccc...', '.cccch..', '.ccch...', '..ch....', '...h....', '...h....', '..h.....', '..h.....'] },
   pickaxe: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['.cccc...', 'c....c..', '....h...', '....h...', '...h....', '...h....', '..h.....', '..h.....'] },
   watering_can: { p: { b: '#4aa3c7', d: '#2d6e9c' }, m: ['......d.', '.bbbb.dd', 'bbbbbbd.', 'bbbbbb..', 'bbbbbb..', 'bbbbbb..', '.dddd...', '........'] },
@@ -282,6 +300,7 @@ const ICONS = {
   fish: { p: { f: '#7fd0e6', e: '#111111' }, m: ['........', '...ff..f', '.fffffff', 'fefffff.', '.fffffff', '...ff..f', '........', '........'] }
 };
 const MAXSLOTS = 40, HOTBAR = 10, HOLD_MS = 450;
+const drops = [];   // items lying on the ground
 const slots = new Array(MAXSLOTS).fill(null);   // slots 0-9 = hotbar, 10+ = backpack rows
 let tier = 0, active = 0, selSlot = -1, speedMul = 1, hotTipT = 0;   // tier 0 = hotbar only ... tier 3 = 40 slots
 const SPEEDS = [0.5, 1, 1.5, 2, 3];
@@ -306,7 +325,7 @@ function setTier(t) {
   tier = Math.max(0, Math.min(3, t)); selSlot = -1;
   for (let i = unlocked(); i < MAXSLOTS; i++) if (slots[i]) { const it = slots[i]; slots[i] = null; const left = addItem(it.id, it.n); if (left) slots[i] = { id: it.id, n: left }; }
 }
-function addTestItems() { [['axe', 1], ['pickaxe', 1], ['watering_can', 1], ['wood', 60], ['stone', 60], ['seeds', 30], ['turnip', 20], ['fish', 5]].forEach(([id, n]) => addItem(id, n)); }
+function addTestItems() { [['axe', 1], ['pickaxe', 1], ['shovel', 1], ['hoe', 1], ['watering_can', 1], ['wood', 60], ['stone', 60], ['seeds', 30], ['turnip', 20], ['fish', 5]].forEach(([id, n]) => addItem(id, n)); }
 function clearItems() { slots.fill(null); selSlot = -1; }
 
 // ---- drag and drop / hold-to-split ----
@@ -370,7 +389,9 @@ Input.onRelease = (x, y) => {
 // ---- save / load ----
 const SAVE_KEY = 'windhaven_cove_save';
 function saveGame() {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: VERSION, slots, tier, active, zoomIdx, x: Math.round(player.x), y: Math.round(player.y) })); } catch (e) {}
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: VERSION, slots, tier, active, zoomIdx, x: Math.round(player.x), y: Math.round(player.y),
+      gone: World.objs.map((o, i) => o.gone ? [i, Math.round(o.rg)] : null).filter(Boolean),
+      drops: drops.map(d => ({ id: d.id, n: d.n, x: Math.round(d.x), y: Math.round(d.y) })) })); } catch (e) {}
 }
 function loadGame() {
   try {
@@ -383,6 +404,8 @@ function loadGame() {
     if (Number.isInteger(d.tier)) tier = Math.max(0, Math.min(3, d.tier));
     if (Number.isInteger(d.active) && d.active >= 0 && d.active < HOTBAR) active = d.active;
     if (Number.isInteger(d.zoomIdx) && d.zoomIdx >= 0 && d.zoomIdx < ZOOMS.length) zoomIdx = d.zoomIdx;
+    if (Array.isArray(d.gone)) for (const g of d.gone) { const o = Array.isArray(g) && World.objs[g[0]]; if (o && (o.k === 'tree' || o.k === 'rock') && Number.isFinite(g[1])) { o.gone = true; o.rg = Math.max(1, g[1]); } }
+    if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) if (q && ITEMS[q.id] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: q.id, n: Math.min(q.n, ITEMS[q.id].max), x: q.x, y: q.y, age: 1, sy: q.y });
     if (Number.isFinite(d.x) && Number.isFinite(d.y) && !World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; }
   } catch (e) {}
 }
@@ -392,7 +415,7 @@ function teleport(x, y) {
 }
 function resetGame() {
   try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1;
+  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1; resetMap(); regrowMul = 1; instaBreak = false;
   teleport(World.spawn.x, World.spawn.y); resize(); saveGame();
 }
 loadGame(); resize();
@@ -420,9 +443,69 @@ Input.onKey = code => {
 
 function update(dt) {
   player.update(dt, Input.vector());
+  actionCd = Math.max(0, actionCd - dt); swingT = Math.max(0, swingT - dt); toastT = Math.max(0, toastT - dt);
+  if (actionCd <= 0 && Input.consumeAction()) doAction();
+  updateWorld(dt);
   const c = camTarget(), k = 1 - Math.pow(0.001, dt);
   cam.x += (c.x - cam.x) * k; cam.y += (c.y - cam.y) * k;
   hint = Math.max(0, hint - dt);
+}
+
+// ---------- tools, resources, ground items ----------
+const SWING = 0.28, ACT_CD = 0.4, REGROW = { tree: 240, rock: 180 }, MAXHP = { tree: 4, rock: 3 }, REGROW_STEPS = [1, 10, 60];
+const TOOLS = { axe: { hits: 'tree' }, pickaxe: { hits: 'rock' }, shovel: {}, hoe: {}, watering_can: {} };
+let regrowMul = 1, instaBreak = false, actionCd = 0, swingT = 0, toastMsg = '', toastT = 0;
+function toast(m) { toastMsg = m; toastT = 1.6; }
+function facePoint(d) { return { tx: Math.floor((player.x + player.fx * d) / TILE), ty: Math.floor((player.y - 4 + player.fy * d) / TILE) }; }
+function findTarget(kind) {   // tree/rock on the tile the player is facing
+  for (const d of [10, 16, 22]) { const { tx, ty } = facePoint(d); for (const o of World.objs) if (o.k === kind && !o.gone && o.x === tx && o.y === ty) return o; }
+  return null;
+}
+function breakObj(o) {
+  o.gone = true; o.rg = REGROW[o.k]; o.shake = 0;
+  const id = o.k === 'tree' ? 'wood' : 'stone', n = o.k === 'tree' ? 3 + Math.floor(Math.random() * 3) : 2 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < n; i++) { const a = Math.random() * 6.283, r = 6 + Math.random() * 8; drops.push({ k: 'drop', id, n: 1, x: o.x * TILE + 8 + Math.cos(a) * r, y: o.y * TILE + 10 + Math.sin(a) * r * 0.6, age: 0, sy: 0 }); }
+}
+function hitObj(o) {
+  if (o.hp === undefined) o.hp = MAXHP[o.k];
+  o.hp -= instaBreak ? 99 : 1; o.shake = 0.25;
+  if (o.hp <= 0) breakObj(o);
+}
+function doAction() {   // use the held hotbar item on the tile in front
+  const it = slots[active], tool = it && TOOLS[it.id]; if (!tool) return;
+  actionCd = ACT_CD; swingT = SWING;
+  if (tool.hits) { const o = findTarget(tool.hits); if (o) hitObj(o); }
+  else if (toastT <= 0) toast(`${ITEMS[it.id].n}: coming in a later update`);
+}
+function updateWorld(dt) {
+  for (const o of World.objs) {
+    if (o.shake > 0) o.shake = Math.max(0, o.shake - dt);
+    if (o.gone) {
+      o.rg -= dt * regrowMul;
+      if (o.rg <= 0) { const h = player.hb, b = o.hb; if (h.x < b.x + b.w + 2 && h.x + h.w > b.x - 2 && h.y < b.y + b.h + 2 && h.y + h.h > b.y - 2) o.rg = 1; else { o.gone = false; o.hp = undefined; } }
+    }
+  }
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i]; d.age += dt; d.sy = d.y;
+    if (d.age < 0.35) continue;
+    const dx = player.x - d.x, dy = (player.y - 4) - d.y, dist = Math.hypot(dx, dy);
+    if (dist < 28 && dist > 0.1) { const m = Math.min(dist, 140 * dt); d.x += dx / dist * m; d.y += dy / dist * m; }
+    if (dist < 10) { const left = addItem(d.id, d.n); if (left <= 0) drops.splice(i, 1); else { d.n = left; d.age = -2; toast('Backpack full'); } }
+  }
+}
+function regrowAll() { for (const o of World.objs) if (o.gone) { o.gone = false; o.hp = undefined; } }
+function resetMap() { regrowAll(); drops.length = 0; }
+function drawTarget() {   // highlight the tile in front when holding a tool
+  const it = slots[active], tool = it && TOOLS[it.id]; if (!tool || paused || invOpen) return;
+  const o = tool.hits ? findTarget(tool.hits) : null, p = facePoint(16), tx = o ? o.x : p.tx, ty = o ? o.y : p.ty;
+  ctx.fillStyle = o ? 'rgba(124,252,138,.22)' : 'rgba(255,255,255,.08)'; ctx.fillRect(tx * TILE, ty * TILE, TILE, TILE);
+  ctx.lineWidth = 1; ctx.strokeStyle = o ? '#7CFC8A' : 'rgba(255,255,255,.4)'; ctx.strokeRect(tx * TILE + 0.5, ty * TILE + 0.5, TILE - 1, TILE - 1);
+}
+function drawDrop(d) {
+  const ic = ICONS[d.id]; if (!ic) return;
+  const bob = Math.round(Math.sin(performance.now() / 250 + d.x)), hx = Math.round(d.x) - 4, hy = Math.round(d.y) - 8 + bob;
+  ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(Math.round(d.x) - 3, Math.round(d.y) - 1, 6, 2);
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const ch = ic.m[r][c]; if (ch !== '.') { ctx.fillStyle = ic.p[ch]; ctx.fillRect(hx + c, hy + r, 1, 1); } }
 }
 
 // ---------- world drawing ----------
@@ -442,7 +525,8 @@ function drawTile(t, x, y, time) {
   } else if (h % 7 === 0) { ctx.fillStyle = '#2d6e9c'; ctx.fillRect(px + (h >> 3) % 10 + 2, py + (h >> 6) % 12 + 2, 4, 1); }
 }
 function drawObj(o) {
-  const px = o.x * TILE, bottom = (o.y + o.h) * TILE;
+  const sh = o.shake > 0 ? (Math.floor(o.shake * 50) % 2 ? 1 : -1) : 0, px = o.x * TILE + sh, bottom = (o.y + o.h) * TILE;
+  if (o.gone) { if (o.k === 'tree') { ctx.fillStyle = '#6b4423'; ctx.fillRect(px + 4, bottom - 5, 8, 5); ctx.fillStyle = '#8a5a35'; ctx.fillRect(px + 5, bottom - 6, 6, 2); } return; }
   if (o.k === 'tree') {
     const cx = px + 8;
     ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(cx - 7, bottom - 3, 14, 3);
@@ -477,7 +561,7 @@ function drawDebugWorld() {
   ctx.fillStyle = 'rgba(255,60,60,.35)';
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (World.at(x, y) <= T.SHALLOW) ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
   ctx.strokeStyle = '#ffe14d';
-  for (const o of World.objs) ctx.strokeRect(o.hb.x, o.hb.y, o.hb.w, o.hb.h);
+  for (const o of World.objs) if (!o.gone) ctx.strokeRect(o.hb.x, o.hb.y, o.hb.w, o.hb.h);
   const h = player.hb; ctx.strokeStyle = '#4dff88'; ctx.strokeRect(h.x, h.y, h.w, h.h);
   ctx.fillStyle = '#fff'; ctx.font = '6px monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   ctx.fillText('FARM (placeholder)', World.FARM.x * TILE, World.FARM.y * TILE - 20);
@@ -490,7 +574,7 @@ function txt(s, x, y, size, color, align = 'left', bold = false) {
   ctx.font = `${bold ? 'bold ' : ''}${Math.round(size)}px monospace`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
 }
 function btn(x, y, w, h, label, fn, o = {}) {
-  ui.push({ x, y, w, h, fn, tap: o.tap });
+  ui.push({ x, y, w, h, fn, tap: o.tap, hold: o.hold });
   ctx.fillStyle = o.bg || 'rgba(20,30,45,.88)'; ctx.fillRect(x, y, w, h);
   ctx.lineWidth = 2 * dpr; ctx.strokeStyle = o.bd || 'rgba(255,255,255,.5)'; ctx.strokeRect(x, y, w, h);
   if (label) txt(label, x + w / 2, y + h / 2, o.fs || 14 * dpr, '#fff', 'center', true);
@@ -542,6 +626,8 @@ function drawHUD() {
   btn(bx, hy, size, size, '', toggleInv, { bg: 'rgba(110,70,30,.9)' });
   ctx.fillStyle = '#c9a26b'; ctx.fillRect(bx + size * 0.22, by(hy, size, 0.3), size * 0.56, size * 0.46);
   ctx.fillStyle = '#8a5a35'; ctx.fillRect(bx + size * 0.22, by(hy, size, 0.3), size * 0.56, size * 0.12); ctx.fillRect(bx + size * 0.4, by(hy, size, 0.52), size * 0.2, size * 0.14);
+  const A = 76 * dpr;
+  btn(W - safe.r - A - 14 * dpr, hy - A - 16 * dpr, A, A, 'USE', () => {}, { hold: true, bg: 'rgba(180,90,30,.8)', fs: 15 * dpr });
   const hot = slots[active];
   if (hot && hotTipT > 0) {   // floating tooltip for the active hotbar item
     const L = tipLines(hot); ctx.font = `bold ${12 * dpr}px monospace`;
@@ -550,6 +636,11 @@ function drawHUD() {
     panel(tx, ty, w, h); L.forEach((l, i) => txt(l.t, tx + 10 * dpr, ty + 5 * dpr + (i + 0.5) * lh, 12 * dpr, l.c, 'left', l.b));
   } else if (hot) txt(ITEMS[hot.id].n, W / 2, hy - 12 * dpr, 12 * dpr, '#fff', 'center', true);
 
+  if (toastT > 0) {
+    ctx.globalAlpha = Math.min(1, toastT); ctx.font = `bold ${13 * dpr}px monospace`;
+    const w = ctx.measureText(toastMsg).width + 24 * dpr, h = 28 * dpr, tx = (W - w) / 2, ty = safe.t + 70 * dpr;
+    ctx.fillStyle = 'rgba(14,24,38,.9)'; ctx.fillRect(tx, ty, w, h); txt(toastMsg, W / 2, ty + h / 2, 13 * dpr, '#fff', 'center', true); ctx.globalAlpha = 1;
+  }
   txt(`${GAME} v${VERSION}`, safe.l + 12 * dpr, safe.t + 16 * dpr, 11 * dpr, 'rgba(255,255,255,.7)');
   if (debug) {
     const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`];
@@ -635,7 +726,7 @@ function drawPause() {
 
 // Dev kit: test tools (to be hidden before release). Buttons fire on release so scrolling the list won't trigger them.
 function drawDev(vx, vy, cw, chh) {
-  const bh = 42 * dpr, g = 8 * dpr, rows = 8, total = rows * (bh + g);
+  const bh = 42 * dpr, g = 8 * dpr, rows = 11, total = rows * (bh + g);
   clScroll = Math.min(0, Math.max(-Math.max(0, total - chh), clScroll));
   ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
   let cy = vy + clScroll;
@@ -647,6 +738,9 @@ function drawDev(vx, vy, cw, chh) {
   B(vx, half, 'Add test items', addTestItems); B(vx + half + g, half, 'Clear items', clearItems); cy += bh + g;
   stepper(`Backpack: ${unlocked()} slots`, () => setTier(tier - 1), () => setTier(tier + 1)); cy += bh + g;
   stepper(`Walk speed: ${speedMul}x`, () => { speedMul = SPEEDS[Math.max(0, SPEEDS.indexOf(speedMul) - 1)]; }, () => { speedMul = SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speedMul) + 1)]; }); cy += bh + g;
+  B(vx, cw, `Instant break: ${instaBreak ? 'ON' : 'OFF'}`, () => { instaBreak = !instaBreak; }, { bg: instaBreak ? 'rgba(40,110,60,.95)' : undefined }); cy += bh + g;
+  stepper(`Regrow speed: ${regrowMul}x`, () => { regrowMul = REGROW_STEPS[Math.max(0, REGROW_STEPS.indexOf(regrowMul) - 1)]; }, () => { regrowMul = REGROW_STEPS[Math.min(REGROW_STEPS.length - 1, REGROW_STEPS.indexOf(regrowMul) + 1)]; }); cy += bh + g;
+  B(vx, half, 'Regrow all now', regrowAll); B(vx + half + g, half, 'Reset map', resetMap); cy += bh + g;
   txt('Teleport', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
   B(vx, third, 'Spawn', () => teleport(World.spawn.x, World.spawn.y)); B(vx + third + g, third, 'Farm', () => teleport((World.FARM.x + World.FARM.w / 2) * TILE, (World.FARM.y + World.FARM.h / 2) * TILE)); B(vx + 2 * (third + g), third, 'Town', () => teleport((World.TOWN.x + World.TOWN.w / 2) * TILE, (World.TOWN.y + 1.5) * TILE)); cy += bh + g;
   B(vx, cw, resetArm ? 'Tap again to confirm reset' : 'Reset game (deletes save)', () => { if (resetArm) { resetGame(); resetArm = false; } else resetArm = true; }, { bg: resetArm ? 'rgba(150,40,40,.95)' : undefined }); cy += bh + g;
@@ -659,7 +753,8 @@ function drawDev(vx, vy, cw, chh) {
 function drawHeld() {   // selected hotbar item shown in the player's hands (1 icon pixel = 1 world pixel)
   const it = slots[active], ic = it && ICONS[it.id]; if (!ic) return;
   const side = player.fx < 0 ? -1 : 1, bob = player.moving && Math.floor(player.anim * 8) % 2 ? 1 : 0;
-  const hx = Math.round(player.x) + (player.fx === 0 ? 5 : side * 6) - 4, hy = Math.round(player.y) - 12 + bob;
+  const sw = swingT > 0 ? Math.sin((1 - swingT / SWING) * Math.PI) * 5 : 0, len = Math.hypot(player.fx, player.fy) || 1;
+  const hx = Math.round(player.x) + (player.fx === 0 ? 5 : side * 6) - 4 + Math.round(sw * player.fx / len), hy = Math.round(player.y) - 12 + bob + Math.round(sw * player.fy / len);
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const ch = ic.m[r][c]; if (ch !== '.') { ctx.fillStyle = ic.p[ch]; ctx.fillRect(hx + c, hy + r, 1, 1); } }
 }
 
@@ -672,10 +767,12 @@ function render(time) {
   const x0 = Math.max(0, Math.floor(cx / TILE)), x1 = Math.min(MW - 1, Math.floor((cx + vw) / TILE));
   const y0 = Math.max(0, Math.floor(cy / TILE)), y1 = Math.min(MH - 1, Math.floor((cy + vh) / TILE));
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) drawTile(World.at(x, y), x, y, time);
+  drawTarget();
   const list = [player];  // depth sort: drawn in order of bottom edge
   for (const o of World.objs) if (o.x + o.w + 2 >= x0 && o.x - 2 <= x1 && o.y + o.h + 4 >= y0 && o.y - 2 <= y1) list.push(o);
+  for (const d of drops) list.push(d);
   list.sort((a, b) => a.sy - b.sy);
-  for (const e of list) { if (e === player) { player.draw(ctx); drawHeld(); } else drawObj(e); }
+  for (const e of list) { if (e === player) { player.draw(ctx); drawHeld(); } else if (e.k === 'drop') drawDrop(e); else drawObj(e); }
   if (debug) drawDebugWorld();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0); ui = [];
