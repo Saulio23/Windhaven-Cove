@@ -8,6 +8,7 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 ## Controls
 - Touch: drag anywhere to move (floating joystick, 8 directions); tap hotbar slots; bag button opens the inventory
 - Keyboard/mouse: WASD / arrows move, 1-0 or mouse wheel for the hotbar, I inventory, P or Esc pause
+- Farming: hoe, seeds, watering can, fertiliser and the shipping bin all work with USE on the tile you face
 - Use: USE button, Space/E/Enter or click; hold to repeat
 - Inventory: tap an item for its tooltip, tap another slot to move it; drag and drop; hold a stack (touch or left click) to pick up half
 - Debug overlay: DBG button or ` / F3. Dev Kit: pause menu
@@ -16,6 +17,13 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 `index.html`, `game.js`, `style.css`, `manifest.json`, `README.md`, `assets/`
 
 ## Changelog
+### v0.2 - Farming
+- Hoe tills grass/dirt (fades back after 3-5 days if unplanted); seeds by season (turnip spring, tomato summer, pumpkin autumn)
+- Watering can (25 tiles to start), refill at water; every tile needs water every day; crops grow overnight, ripen, harvest with USE
+- Crops wither when their season ends; fertiliser sets 1-5 star quality; each quality stacks separately and is worth more
+- Gold counter and placeholder shipping bin (drag items in, confirm, paid next morning)
+- More distinct spring and summer colours; smaller night glow
+- Dev Kit: watering can tier/fill, water all, crop luck, add gold, clear farmland
 ### v0.1.5 - Time, calendar and day/night
 - Clock and calendar: 12 months of 28 days (placeholder names), 4 seasons, Year 0 start in the last days of winter
 - 20-minute days (6:00 AM to 2:00 AM), day/night lighting, placeholder season colours

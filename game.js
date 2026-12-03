@@ -193,10 +193,19 @@ class Player {
 
 
 // ===================== MAIN =====================
-const VERSION = '0.1.5', GAME = 'Windhaven Cove';
+const VERSION = '0.2', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.2', t: 'Farming', c: [
+    'Hoe tills grass or dirt; tilled soil fades back after 3-5 days if left unplanted',
+    'Seeds (turnip: spring, tomato: summer, pumpkin: autumn) can be planted in tilled soil in their season',
+    'Watering can (25 tiles to start) waters tilled soil and refills at the sea, bay or pond; every tile needs water every day or the crop does not grow',
+    'Crops grow overnight, ripen, and can be harvested with USE; crops left past their season wither (clearing one gives nothing)',
+    'Fertiliser (basic, quality, deluxe, perfect) sets crop quality from 1 to 5 stars; each quality stacks separately and is worth more',
+    'Gold counter under the clock and a placeholder shipping bin (drag items in, confirm, paid next morning)',
+    'More distinct spring and summer colours; the night glow around the player is smaller',
+    'Dev Kit: watering can tier and fill, water all tilled, crop luck, add gold, clear farmland; debug overlay shows facing tile and crop info'] },
   { v: '0.1.5', t: 'Time, calendar and day/night', c: [
     'Clock and calendar: 12 months of 28 days (placeholder names), 7-day weeks, 4 seasons; new games start in Year 0, in the last days of winter',
     '20-minute days from 6:00 AM to 2:00 AM; time pauses in menus; the clock holds at 2:00 AM',
@@ -244,6 +253,7 @@ const ZOOMS = [-1, 0, 1, 2]; let zoomIdx = 1;
 try { const z = parseInt(localStorage.getItem('wc_zoom')); if (z >= 0 && z < ZOOMS.length) zoomIdx = z; } catch (e) {}
 const cam = { x: 0, y: 0 };
 const player = new Player(World.spawn.x, World.spawn.y);
+World.objs.push({ k: 'bin', x: 22, y: 9, w: 2, h: 1, sy: 10 * TILE, hb: { x: 22 * TILE, y: 9 * TILE + 4, w: 2 * TILE, h: 12 } });   // placeholder shipping bin (appended last so saved tree/rock indexes stay valid)
 
 // ---------- block page zoom / scroll gestures (iPhone Safari) ----------
 ['gesturestart', 'gesturechange', 'gestureend', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault()));
@@ -287,16 +297,33 @@ const ITEMS = {
   axe: { n: 'Axe', max: 1, d: 'Chops trees for wood.' },
   pickaxe: { n: 'Pickaxe', max: 1, d: 'Breaks rocks for stone.' },
   shovel: { n: 'Shovel', max: 1, d: 'Digs up treasure. (Coming later)' },
-  hoe: { n: 'Hoe', max: 1, d: 'Tills soil for planting. (Coming soon)' },
-  watering_can: { n: 'Watering Can', max: 1, d: 'Waters your crops. (Coming soon)' },
+  hoe: { n: 'Hoe', max: 1, d: 'Tills dirt for planting.' },
+  watering_can: { n: 'Watering Can', max: 1, d: 'Waters tilled soil. Refill at water.' },
   wood: { n: 'Wood', max: 99, d: 'Basic building material.', v: 2 },
   stone: { n: 'Stone', max: 99, d: 'Good for building and crafting.', v: 2 },
-  seeds: { n: 'Turnip Seeds', max: 99, d: 'Plant in tilled soil.', v: 5 },
-  turnip: { n: 'Turnip', max: 99, d: 'A crisp, fresh root vegetable.', v: 35 },
+  turnip_seeds: { n: 'Turnip Seeds', max: 99, d: 'Plant in tilled soil.', v: 5 },
+  tomato_seeds: { n: 'Tomato Seeds', max: 99, d: 'Plant in tilled soil.', v: 10 },
+  pumpkin_seeds: { n: 'Pumpkin Seeds', max: 99, d: 'Plant in tilled soil.', v: 15 },
+  turnip: { n: 'Turnip', max: 99, d: 'A crisp, fresh root vegetable.', v: 35, quality: true },
+  tomato: { n: 'Tomato', max: 99, d: 'Plump and juicy.', v: 60, quality: true },
+  pumpkin: { n: 'Pumpkin', max: 99, d: 'Big, heavy and orange.', v: 120, quality: true },
+  fert_basic: { n: 'Basic Fertiliser', max: 99, d: 'Boosts crop quality. Use on tilled soil.', v: 10 },
+  fert_quality: { n: 'Quality Fertiliser', max: 99, d: 'Boosts crop quality. Use on tilled soil.', v: 20 },
+  fert_deluxe: { n: 'Deluxe Fertiliser', max: 99, d: 'Boosts crop quality. Use on tilled soil.', v: 35 },
+  fert_perfect: { n: 'Perfect Fertiliser', max: 99, d: 'Guarantees 5-star crops. Use on soil.', v: 100 },
   fish: { n: 'Fish', max: 99, d: 'Caught fresh from the sea.', v: 30 }
 };
 // placeholder 8x8 pixel icons (swap for real art later)
 const ICONS = {
+  turnip_seeds: { p: { g: '#3f9a45', y: '#c9a26b', Y: '#c04fa0' }, m: ['...gg...', '..g.g...', '..yyyy..', '.yyyyyy.', '.yyYYyy.', '.yyyyyy.', '..yyyy..', '........'] },
+  tomato_seeds: { p: { g: '#3f9a45', y: '#c9a26b', Y: '#d94a3a' }, m: ['...gg...', '..g.g...', '..yyyy..', '.yyyyyy.', '.yyYYyy.', '.yyyyyy.', '..yyyy..', '........'] },
+  pumpkin_seeds: { p: { g: '#3f9a45', y: '#c9a26b', Y: '#e8883a' }, m: ['...gg...', '..g.g...', '..yyyy..', '.yyyyyy.', '.yyYYyy.', '.yyyyyy.', '..yyyy..', '........'] },
+  tomato: { p: { g: '#3f9a45', r: '#d94a3a', h: '#ff8a7a' }, m: ['..gg....', '.gggg...', '..rrrr..', '.rrrrrr.', '.rrhrrr.', '.rrrrrr.', '..rrrr..', '........'] },
+  pumpkin: { p: { g: '#3f9a45', o: '#e8883a', O: '#c9692a' }, m: ['...g....', '..oooo..', '.ooOoOo.', 'ooOoOooo', 'ooOoOooo', '.ooOoOo.', '..oooo..', '........'] },
+  fert_basic: { p: { b: '#8a5a35', w: '#f0e6e6', s: '#9aa6b2' }, m: ['..bbbb..', '.bbbbbb.', 'bbbbbbbb', 'bwwwwwwb', 'bwsssswb', 'bwwwwwwb', 'bbbbbbbb', '........'] },
+  fert_quality: { p: { b: '#8a5a35', w: '#f0e6e6', s: '#7fd0e6' }, m: ['..bbbb..', '.bbbbbb.', 'bbbbbbbb', 'bwwwwwwb', 'bwsssswb', 'bwwwwwwb', 'bbbbbbbb', '........'] },
+  fert_deluxe: { p: { b: '#8a5a35', w: '#f0e6e6', s: '#ffd75e' }, m: ['..bbbb..', '.bbbbbb.', 'bbbbbbbb', 'bwwwwwwb', 'bwsssswb', 'bwwwwwwb', 'bbbbbbbb', '........'] },
+  fert_perfect: { p: { b: '#8a5a35', w: '#f0e6e6', s: '#ff7ae0' }, m: ['..bbbb..', '.bbbbbb.', 'bbbbbbbb', 'bwwwwwwb', 'bwsssswb', 'bwwwwwwb', 'bbbbbbbb', '........'] },
   shovel: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['...cc...', '..cccc..', '..cccc..', '...cc...', '...h....', '...h....', '...h....', '...h....'] },
   hoe: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['.cccc...', '....c...', '....h...', '....h...', '...h....', '...h....', '..h.....', '..h.....'] },
   axe: { p: { c: '#b8c4cc', h: '#8a5a35' }, m: ['..ccc...', '.cccch..', '.ccch...', '..ch....', '...h....', '...h....', '..h.....', '..h.....'] },
@@ -312,31 +339,40 @@ const MAXSLOTS = 40, HOTBAR = 10, HOLD_MS = 450;
 const drops = [];   // items lying on the ground
 const DAY_START = 360, DAY_END = 1560;   // 6:00 AM to 2:00 AM, in game minutes (1 game minute = 1 real second at 1x)
 const clock = { year: 0, month: 12, day: 26, min: DAY_START };   // new game: Year 0, last month of winter, day 26
+const CAN_CAP = [25, 40, 60, 85, 120];           // watering can capacity (tiles per fill) by tier
+const soil = new Map();                           // tilled tiles: key = y * MW + x -> { rev, water, fert, crop }
+let gold = 0, pendingGold = 0, canTier = 0, canWater = CAN_CAP[0];
+let binOpen = false, binRect = null, binHit = []; const binItems = [];   // shipping bin menu state
+function fixId(id) { return id === 'seeds' ? 'turnip_seeds' : id; }
 const slots = new Array(MAXSLOTS).fill(null);   // slots 0-9 = hotbar, 10+ = backpack rows
 let tier = 0, active = 0, selSlot = -1, speedMul = 1, hotTipT = 0;   // tier 0 = hotbar only ... tier 3 = 40 slots
 const SPEEDS = [0.5, 1, 1.5, 2, 3];
 const unlocked = () => HOTBAR * (tier + 1);
 
-function addItem(id, n) {
-  const max = ITEMS[id].max, u = unlocked();
-  for (let i = 0; i < u && n > 0; i++) { const s = slots[i]; if (s && s.id === id && s.n < max) { const a = Math.min(max - s.n, n); s.n += a; n -= a; } }
-  for (let i = 0; i < u && n > 0; i++) { if (!slots[i]) { const a = Math.min(max, n); slots[i] = { id, n: a }; n -= a; } }
+function addItem(id, n, q) {   // quality items (crops) stack separately per star level
+  const max = ITEMS[id].max, u = unlocked(), qq = ITEMS[id].quality ? (q || 1) : undefined;
+  for (let i = 0; i < u && n > 0; i++) { const s = slots[i]; if (s && s.id === id && s.q === qq && s.n < max) { const a = Math.min(max - s.n, n); s.n += a; n -= a; } }
+  for (let i = 0; i < u && n > 0; i++) { if (!slots[i]) { const a = Math.min(max, n); slots[i] = qq ? { id, n: a, q: qq } : { id, n: a }; n -= a; } }
   return n; // leftover that didn't fit
 }
 function slotTap(i) {   // tap-to-move: select an item, then tap another slot
   if (selSlot < 0) { if (slots[i]) selSlot = i; return; }
   if (selSlot === i) { selSlot = -1; return; }
   const a = slots[selSlot], b = slots[i];
-  if (a && b && a.id === b.id && ITEMS[a.id].max > 1) {
+  if (a && b && a.id === b.id && a.q === b.q && ITEMS[a.id].max > 1) {
     const m = Math.min(ITEMS[a.id].max - b.n, a.n); b.n += m; a.n -= m; if (a.n <= 0) slots[selSlot] = null;
   } else { slots[selSlot] = b; slots[i] = a; }
   selSlot = -1;
 }
 function setTier(t) {
   tier = Math.max(0, Math.min(3, t)); selSlot = -1;
-  for (let i = unlocked(); i < MAXSLOTS; i++) if (slots[i]) { const it = slots[i]; slots[i] = null; const left = addItem(it.id, it.n); if (left) slots[i] = { id: it.id, n: left }; }
+  for (let i = unlocked(); i < MAXSLOTS; i++) if (slots[i]) { const it = slots[i]; slots[i] = null; const left = addItem(it.id, it.n, it.q); if (left) slots[i] = { id: it.id, n: left, q: it.q }; }
 }
-function addTestItems() { [['axe', 1], ['pickaxe', 1], ['shovel', 1], ['hoe', 1], ['watering_can', 1], ['wood', 60], ['stone', 60], ['seeds', 30], ['turnip', 20], ['fish', 5]].forEach(([id, n]) => addItem(id, n)); }
+function addTestItems() {
+  if (tier < 2) { setTier(2); toast('Backpack set to 30 slots for test items'); }
+  [['hoe', 1], ['watering_can', 1], ['turnip_seeds', 30], ['tomato_seeds', 30], ['pumpkin_seeds', 30], ['fert_basic', 20], ['fert_quality', 20], ['fert_deluxe', 20], ['axe', 1], ['pickaxe', 1],
+   ['shovel', 1], ['fert_perfect', 10], ['wood', 60], ['stone', 60], ['fish', 5], ['turnip', 10, 1], ['tomato', 8, 3], ['pumpkin', 5, 5]].forEach(([id, n, q]) => addItem(id, n, q));
+}
 function clearItems() { slots.fill(null); selSlot = -1; }
 
 // ---- drag and drop / hold-to-split ----
@@ -364,9 +400,9 @@ function dropHeld(i) {
   if (i < 0 || i === f) { dragReturn(); return; }
   const t = slots[i];
   if (!t) slots[i] = h;
-  else if (t.id === h.id && max > 1) {
+  else if (t.id === h.id && t.q === h.q && max > 1) {
     const m = Math.min(max - t.n, h.n); t.n += m;
-    if (h.n - m > 0) { drag.held = { id: h.id, n: h.n - m }; dragReturn(); return; }
+    if (h.n - m > 0) { drag.held = { id: h.id, n: h.n - m, q: h.q }; dragReturn(); return; }
   } else if (drag.mode === 'drag') { slots[f] = t; slots[i] = h; }
   else { dragReturn(); return; }
   drag.held = null; drag.mode = ''; drag.down = false;
@@ -375,7 +411,7 @@ function tickDrag() {   // hold a stack for HOLD_MS to pick up half
   if (!drag.down || drag.held || drag.moved || drag.from < 0) return;
   const it = slots[drag.from];
   if (it && it.n >= 2 && performance.now() - drag.t >= HOLD_MS) {
-    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take }; drag.mode = 'split'; selSlot = -1;
+    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take, q: it.q }; drag.mode = 'split'; selSlot = -1;
   }
 }
 Input.onPress = (x, y, type) => {
@@ -393,7 +429,8 @@ Input.onMove = (x, y) => {
 Input.onRelease = (x, y) => {
   if (!drag.down) return;
   drag.down = false;
-  if (drag.held) { dropHeld(slotAt(x, y)); return; }
+  if (drag.held) { if (binOpen && binRect && x >= binRect.x && x <= binRect.x + binRect.w && y >= binRect.y && y <= binRect.y + binRect.h) shipHeld(); else dropHeld(slotAt(x, y)); return; }
+  if (!drag.moved && binOpen) { const bh = binHit.find(r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h); if (bh) { returnBinItem(bh.idx); return; } }
   if (!drag.moved) { const i = slotAt(x, y); if (i >= 0 && i === drag.from) slotTap(i); else selSlot = -1; }
 };
 
@@ -401,9 +438,10 @@ Input.onRelease = (x, y) => {
 const SAVE_KEY = 'windhaven_cove_save';
 function saveGame() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: VERSION, slots, tier, active, zoomIdx, x: Math.round(player.x), y: Math.round(player.y),
-      clock: { ...clock },
+      clock: { ...clock }, gold, pendingGold, can: { w: canWater, t: canTier },
+      soil: [...soil].map(([k, v]) => [k, { rev: v.rev, water: v.water ? 1 : 0, fert: v.fert || 0, crop: v.crop ? { id: v.crop.id, age: v.crop.age, withered: v.crop.withered ? 1 : 0 } : null }]),
       gone: World.objs.map((o, i) => o.gone ? [i, Math.round(o.rg)] : null).filter(Boolean),
-      drops: drops.map(d => ({ id: d.id, n: d.n, x: Math.round(d.x), y: Math.round(d.y) })) })); } catch (e) {}
+      drops: drops.map(d => ({ id: d.id, n: d.n, q: d.q, x: Math.round(d.x), y: Math.round(d.y) })) })); } catch (e) {}
 }
 function loadGame() {
   try {
@@ -411,15 +449,27 @@ function loadGame() {
     const d = JSON.parse(raw);
     if (Array.isArray(d.slots)) for (let i = 0; i < MAXSLOTS; i++) {
       const s = d.slots[i];
-      slots[i] = (s && ITEMS[s.id] && Number.isInteger(s.n) && s.n >= 1) ? { id: s.id, n: Math.min(s.n, ITEMS[s.id].max) } : null;
+      const sid = s && fixId(s.id);
+      slots[i] = (s && ITEMS[sid] && Number.isInteger(s.n) && s.n >= 1) ? { id: sid, n: Math.min(s.n, ITEMS[sid].max), ...(ITEMS[sid].quality ? { q: Math.max(1, Math.min(5, s.q | 0 || 1)) } : {}) } : null;
     }
     if (Number.isInteger(d.tier)) tier = Math.max(0, Math.min(3, d.tier));
     if (Number.isInteger(d.active) && d.active >= 0 && d.active < HOTBAR) active = d.active;
     if (Number.isInteger(d.zoomIdx) && d.zoomIdx >= 0 && d.zoomIdx < ZOOMS.length) zoomIdx = d.zoomIdx;
     const c = d.clock;
     if (c && Number.isInteger(c.year) && c.year >= 0 && Number.isInteger(c.month) && c.month >= 1 && c.month <= 12 && Number.isInteger(c.day) && c.day >= 1 && c.day <= 28 && Number.isFinite(c.min)) Object.assign(clock, { year: c.year, month: c.month, day: c.day, min: Math.max(DAY_START, Math.min(DAY_END, c.min)) });
+    if (Number.isFinite(d.gold)) gold = Math.max(0, Math.floor(d.gold));
+    if (Number.isFinite(d.pendingGold)) pendingGold = Math.max(0, Math.floor(d.pendingGold));
+    if (d.can && Number.isInteger(d.can.t) && d.can.t >= 0 && d.can.t < CAN_CAP.length) { canTier = d.can.t; canWater = Math.max(0, Math.min(CAN_CAP[canTier], Math.floor(d.can.w) || 0)); }
+    if (Array.isArray(d.soil)) for (const e of d.soil.slice(0, 4000)) {
+      const k = e && e[0], v = e && e[1];
+      if (Number.isInteger(k) && k >= 0 && k < MW * MH && v) {
+        const sv = { rev: Math.max(1, Math.min(5, v.rev | 0 || 3)), water: !!v.water, fert: Math.max(0, Math.min(4, v.fert | 0)) };
+        if (v.crop && ITEMS[v.crop.id] && ITEMS[v.crop.id].quality) sv.crop = { id: v.crop.id, age: Math.max(0, v.crop.age | 0), withered: !!v.crop.withered };
+        soil.set(k, sv);
+      }
+    }
     if (Array.isArray(d.gone)) for (const g of d.gone) { const o = Array.isArray(g) && World.objs[g[0]]; if (o && (o.k === 'tree' || o.k === 'rock') && Number.isFinite(g[1])) { o.gone = true; o.rg = Math.max(1, Math.min(5, g[1])); } }
-    if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) if (q && ITEMS[q.id] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: q.id, n: Math.min(q.n, ITEMS[q.id].max), x: q.x, y: q.y, age: 1, sy: q.y });
+    if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) { const qid = q && fixId(q.id); if (q && ITEMS[qid] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: qid, n: Math.min(q.n, ITEMS[qid].max), q: ITEMS[qid].quality ? Math.max(1, Math.min(5, q.q | 0 || 1)) : undefined, x: q.x, y: q.y, age: 1, sy: q.y }); }
     if (Number.isFinite(d.x) && Number.isFinite(d.y) && !World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; }
   } catch (e) {}
 }
@@ -429,7 +479,7 @@ function teleport(x, y) {
 }
 function resetGame() {
   try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1; resetMap(); regrowMul = 1; instaBreak = false; Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
+  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1; resetMap(); regrowMul = 1; instaBreak = false; soil.clear(); gold = 0; pendingGold = 0; canTier = 0; canWater = CAN_CAP[0]; binItems.length = 0; binOpen = false; Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
   teleport(World.spawn.x, World.spawn.y); resize(); saveGame();
 }
 loadGame(); resize();
@@ -437,8 +487,8 @@ loadGame(); resize();
 // ---------- menus ----------
 let resetArm = false;
 function cancelMenus() { dragReturn(); selSlot = -1; hotTipT = 0; resetArm = false; Input.reset(); }
-function pauseGame() { if (!paused) { paused = true; pauseView = 'main'; invOpen = false; cancelMenus(); saveGame(); } }
-function toggleInv() { if (paused) return; invOpen = !invOpen; cancelMenus(); }
+function pauseGame() { if (!paused) { paused = true; pauseView = 'main'; if (binOpen) cancelBin(); invOpen = false; cancelMenus(); saveGame(); } }
+function toggleInv() { if (paused) return; if (binOpen) cancelBin(); else invOpen = !invOpen; cancelMenus(); }
 function openView(v) { pauseView = v; clScroll = 0; resetArm = false; }
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
 addEventListener('blur', pauseGame);
@@ -469,9 +519,9 @@ function update(dt) {
 const MONTH_NAMES = ['Month 1', 'Month 2', 'Month 3', 'Month 4', 'Month 5', 'Month 6', 'Month 7', 'Month 8', 'Month 9', 'Month 10', 'Month 11', 'Month 12']; // PLACEHOLDERS - replace with the final island month names
 const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'], WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const SEASON_COLORS = ['#9be89b', '#ffd75e', '#ff9a4d', '#9fd3ff'];   // 3 months per season: months 1-3 spring ... 10-12 winter
-const GRASS = [['#5a9e3f', '#4c8a35', '#6fb44a'], ['#6bab3a', '#5a9630', '#82c24a'], ['#a8923f', '#8f7a33', '#c2a84f'], ['#dfe8ef', '#c8d6e0', '#f4f8fb']];
-const CANOPY = [['#2f7a34', '#3f9a45'], ['#2d8a32', '#45b04c'], ['#c4622a', '#e08a35'], ['#58807a', '#a9c8c2']];
-const SEASON_TINT = [null, [255, 225, 120, 0.07], [255, 140, 50, 0.12], [190, 215, 255, 0.16]];
+const GRASS = [['#82c24a', '#6fae3c', '#a0d65e'], ['#3a8530', '#2e7126', '#4a9b3a'], ['#a8923f', '#8f7a33', '#c2a84f'], ['#dfe8ef', '#c8d6e0', '#f4f8fb']];
+const CANOPY = [['#5aa84a', '#f2a7c3'], ['#1f6a28', '#2f8a34'], ['#c4622a', '#e08a35'], ['#58807a', '#a9c8c2']];
+const SEASON_TINT = [[210, 240, 255, 0.05], [255, 205, 80, 0.13], [255, 140, 50, 0.12], [190, 215, 255, 0.16]];
 const LIGHT = [[360, 255, 170, 120, 0.22], [480, 255, 255, 255, 0], [1020, 255, 255, 255, 0], [1140, 255, 140, 70, 0.28], [1260, 20, 30, 80, 0.55], [1320, 10, 15, 60, 0.72], [1560, 5, 8, 40, 0.78]];
 const TIME_SPEEDS = [1, 5, 20, 60];
 let timeSpeed = 1, timeFrozen = false, lateNotified = false, fadeT = 0;
@@ -485,7 +535,7 @@ function updateClock(dt) {
 function overlapsPlayer(o) { const h = player.hb, b = o.hb; return h.x < b.x + b.w + 2 && h.x + h.w > b.x - 2 && h.y < b.y + b.h + 2 && h.y + h.h > b.y - 2; }
 function startNewDay() {   // advance the calendar; growth and regrowth tick once per new day
   clock.day++; if (clock.day > 28) { clock.day = 1; clock.month++; if (clock.month > 12) { clock.month = 1; clock.year++; } }
-  clock.min = DAY_START; lateNotified = false;
+  clock.min = DAY_START; lateNotified = false; growFarm(); payShipping();
   for (const o of World.objs) if (o.gone) { o.rg -= 1; if (o.rg <= 0) { if (overlapsPlayer(o)) o.rg = 1; else { o.gone = false; o.hp = undefined; } } }
   fadeT = 1.2; saveGame();
 }
@@ -505,7 +555,7 @@ function drawLight() {   // season tint + day/night overlay, with a soft glow ar
   const [r, g, b, a] = lightAt(clock.min); if (a <= 0.005) return;
   const gl = Math.max(0, Math.min(1, (a - 0.3) / 0.4)), c = `${Math.round(r)},${Math.round(g)},${Math.round(b)}`;
   if (gl > 0) {
-    const cx = (player.x - Math.round(cam.x)) * scale, cy = (player.y - 10 - Math.round(cam.y)) * scale, R = 7 * TILE * scale;
+    const cx = (player.x - Math.round(cam.x)) * scale, cy = (player.y - 10 - Math.round(cam.y)) * scale, R = 4.5 * TILE * scale;
     const gr = ctx.createRadialGradient(cx, cy, R * 0.08, cx, cy, R);
     gr.addColorStop(0, `rgba(${c},${a * (1 - 0.8 * gl)})`); gr.addColorStop(0.5, `rgba(${c},${a * (1 - 0.4 * gl)})`); gr.addColorStop(1, `rgba(${c},${a})`);
     ctx.fillStyle = gr;
@@ -518,6 +568,8 @@ function drawClock() {
   txt(fmtTime(clock.min), x + 10 * dpr, y + 17 * dpr, 18 * dpr, late ? '#ff8a80' : '#fff', 'left', true);
   txt(`${WEEKDAYS[(clock.day - 1) % 7]} ${clock.day}  ${MONTH_NAMES[clock.month - 1]}`, x + 10 * dpr, y + 37 * dpr, 12 * dpr, '#fff');
   txt(`${SEASONS[seasonIdx()]}, Year ${clock.year}`, x + 10 * dpr, y + 52 * dpr, 11 * dpr, SEASON_COLORS[seasonIdx()]);
+  const gy = y + h + 6 * dpr; ctx.fillStyle = 'rgba(14,24,38,.82)'; ctx.fillRect(x, gy, w, 26 * dpr); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.strokeRect(x, gy, w, 26 * dpr);
+  drawStar(x + 14 * dpr, gy + 13 * dpr, 7 * dpr, '#ffd75e'); txt(`${gold}${CURRENCY}${pendingGold ? `   (+${pendingGold} tomorrow)` : ''}`, x + 28 * dpr, gy + 13 * dpr, 12 * dpr, '#ffd75e', 'left', true);
 }
 
 // ---------- tools, resources, ground items ----------
@@ -541,11 +593,131 @@ function hitObj(o) {
   o.hp -= instaBreak ? 99 : 1; o.shake = 0.25;
   if (o.hp <= 0) breakObj(o);
 }
+// ---- farming ----
+const CROPS = {   // seasons: 0 spring, 1 summer, 2 autumn, 3 winter; days = watered days needed to ripen
+  turnip: { name: 'Turnip', seed: 'turnip_seeds', seasons: [0], days: 4 },
+  tomato: { name: 'Tomato', seed: 'tomato_seeds', seasons: [1], days: 6 },
+  pumpkin: { name: 'Pumpkin', seed: 'pumpkin_seeds', seasons: [2], days: 8 }
+};
+const SEED = {}; for (const k in CROPS) SEED[CROPS[k].seed] = k;
+const FERT = { fert_basic: 1, fert_quality: 2, fert_deluxe: 3, fert_perfect: 4 };
+const LUCKS = [0, 0.25, 0.5, 1]; let luck = 0.25;   // chance of the "lucky" extra star
+const rev35 = () => 3 + Math.floor(Math.random() * 3);   // soil fades back after 3-5 days
+const soilAt = (tx, ty) => soil.get(ty * MW + tx);
+const cropRipe = c => c.age >= CROPS[c.id].days;
+function tileBlocked(tx, ty) { for (const o of World.objs) if (!o.gone && tx >= o.x && tx < o.x + o.w && ty >= o.y && ty < o.y + o.h) return true; return false; }
+function canTill(tx, ty) { const t = World.at(tx, ty); return (t === T.GRASS || t === T.DIRT) && !soilAt(tx, ty) && !tileBlocked(tx, ty); }   // future: dirt only
+function findCropTile() { for (const d of [16, 10, 22]) { const p = facePoint(d), s = soilAt(p.tx, p.ty); if (s && s.crop && (s.crop.withered || cropRipe(s.crop))) return p; } return null; }
+function findBin() { for (const d of [10, 16, 22]) { const p = facePoint(d), o = World.objs.find(q => q.k === 'bin' && p.tx >= q.x && p.tx < q.x + q.w && p.ty >= q.y && p.ty < q.y + q.h); if (o) return { tx: o.x, ty: o.y }; } return null; }
+function resolveAction(it) {   // what would USE do right now?
+  const cp = findCropTile(); if (cp) return { kind: soilAt(cp.tx, cp.ty).crop.withered ? 'clear' : 'harvest', tx: cp.tx, ty: cp.ty };
+  const bn = findBin(); if (bn) return { kind: 'bin', tx: bn.tx, ty: bn.ty };
+  const id = it && it.id, p = facePoint(16), tx = p.tx, ty = p.ty, s = soilAt(tx, ty), none = { kind: 'none', tx, ty };
+  if (id === 'axe' || id === 'pickaxe') { const o = findTarget(TOOLS[id].hits); return o ? { kind: 'hit', o, tx: o.x, ty: o.y, swing: true } : none; }
+  if (id === 'hoe') return canTill(tx, ty) ? { kind: 'till', tx, ty, swing: true } : none;
+  if (id === 'watering_can') {
+    if (s) return { kind: 'water', tx, ty, swing: true };
+    for (const d of [16, 10, 22]) { const q = facePoint(d); if (World.at(q.tx, q.ty) <= T.SHALLOW) return { kind: 'refill', tx: q.tx, ty: q.ty, swing: true }; }
+    return none;
+  }
+  if (id && SEED[id]) return (s && !s.crop) ? { kind: 'plant', tx, ty, swing: true } : none;
+  if (id && FERT[id]) return (s && !s.crop) ? { kind: 'fert', tx, ty } : none;
+  if (id === 'shovel') return { kind: 'soon', tx, ty, swing: true };
+  return none;
+}
+function consumeHeld() { const it = slots[active]; it.n -= 1; if (it.n <= 0) slots[active] = null; }
+function tillTile(tx, ty) { soil.set(ty * MW + tx, { rev: rev35(), water: false, fert: 0 }); }
+function waterTile(tx, ty) {
+  const s = soilAt(tx, ty); if (!s || s.water) return;
+  if (canWater <= 0) { toast('The watering can is empty. Refill it at water.'); return; }
+  s.water = true; canWater--;
+}
+function plantSeed(tx, ty, it) {
+  const id = SEED[it.id], def = CROPS[id];
+  if (!def.seasons.includes(seasonIdx())) { toast(`${def.name} can't be planted in ${SEASONS[seasonIdx()]}.`); return; }
+  soilAt(tx, ty).crop = { id, age: 0, withered: false }; consumeHeld();
+}
+function fertilise(tx, ty, it) { const s = soilAt(tx, ty); if (s.fert) { toast('This soil is already fertilised.'); return; } s.fert = FERT[it.id]; consumeHeld(); }
+function rollQuality(t) { if (t <= 0) return 1; if (t >= 4) return 5; return t + 1 + (Math.random() < luck ? 1 : 0); }   // never worse than the tier below
+function clearCrop(tx, ty) { const s = soilAt(tx, ty); s.crop = null; s.fert = 0; s.rev = rev35(); }
+function harvestCrop(tx, ty) {
+  const s = soilAt(tx, ty), id = s.crop.id, q = rollQuality(s.fert);
+  if (addItem(id, 1, q) > 0) drops.push({ k: 'drop', id, q, n: 1, x: tx * TILE + 8, y: ty * TILE + 12, age: 0, sy: 0 });   // no room: left on the floor
+  clearCrop(tx, ty);
+}
+function growFarm() {   // runs each new morning: wither out-of-season crops, grow watered ones, dry the soil, fade unplanted soil
+  const si = seasonIdx();
+  for (const [k, s] of [...soil]) {
+    const c = s.crop;
+    if (c) {
+      const def = CROPS[c.id];
+      if (!c.withered && !def.seasons.includes(si)) c.withered = true;
+      else if (!c.withered && c.age < def.days && s.water) c.age++;
+    } else if (--s.rev <= 0) { soil.delete(k); continue; }
+    s.water = false;
+  }
+}
+function payShipping() { if (pendingGold > 0) { gold += pendingGold; toast(`Shipping bin: +${pendingGold}${CURRENCY}`); pendingGold = 0; } }
+function soilInfo() {
+  const p = facePoint(16), s = soilAt(p.tx, p.ty), c = s && s.crop;
+  return `(${p.tx},${p.ty}) ` + (!s ? 'untilled' : `tilled${s.water ? ' wet' : ''} fert${s.fert}` + (c ? ` ${CROPS[c.id].name} ${c.age}/${CROPS[c.id].days}${c.withered ? ' WITHERED' : ''}` : ` revert ${s.rev}d`));
+}
+// ---- shipping bin ----
+function openBin() { cancelMenus(); invOpen = true; binOpen = true; }
+function cancelBin() {
+  dragReturn();
+  for (const b of binItems) { const left = addItem(b.id, b.n, b.q); if (left > 0) drops.push({ k: 'drop', id: b.id, q: b.q, n: left, x: player.x, y: player.y, age: 0, sy: 0 }); }
+  binItems.length = 0; binOpen = false; invOpen = false;
+}
+function confirmBin() {
+  let total = 0; for (const b of binItems) total += stackValue(b);
+  pendingGold += total; binItems.length = 0; binOpen = false; invOpen = false; cancelMenus();
+  toast(total > 0 ? `Shipped! +${total}${CURRENCY} arrives tomorrow morning.` : 'Nothing shipped.');
+}
+function shipHeld() {
+  const h = drag.held, same = b => b.id === h.id && (b.q | 0) === (h.q | 0), ex = binItems.find(same);
+  if (ITEMS[h.id].v == null) { toast("That can't be sold."); dragReturn(); return; }
+  if (!ex && binItems.length >= 10) { toast('The bin is full.'); dragReturn(); return; }
+  if (ex) ex.n += h.n; else binItems.push({ id: h.id, n: h.n, q: h.q });
+  drag.held = null; drag.mode = ''; drag.down = false;
+}
+function returnBinItem(i) {
+  const b = binItems[i]; if (!b) return;
+  const left = addItem(b.id, b.n, b.q);
+  if (left > 0) { b.n = left; toast('Backpack full'); } else binItems.splice(i, 1);
+}
+function drawBin(bx, by0, bw, bh, size, gap, pad, hdr) {
+  binRect = { x: bx, y: by0, w: bw, h: bh }; binHit = [];
+  panel(bx, by0, bw, bh);
+  txt('Shipping Bin  (drag items here)', bx + pad, by0 + hdr / 2 + 2 * dpr, 13 * dpr, '#fff', 'left', true);
+  for (let i = 0; i < 10; i++) {
+    const x = bx + pad + i * (size + gap), y = by0 + hdr, b = binItems[i] || null;
+    drawSlot(-1, x, y, size, { item: b });
+    if (b) binHit.push({ x, y, w: size, h: size, idx: i });
+  }
+  let total = 0; for (const b of binItems) total += stackValue(b);
+  const ry = by0 + hdr + size + gap + 8 * dpr, bwid = 104 * dpr, bhh = 30 * dpr;
+  txt(`Total: ${total}${CURRENCY}   (paid tomorrow morning)`, bx + pad, ry + 7 * dpr, 11 * dpr, '#9be89b', 'left', true);
+  btn(bx + bw - pad - bwid, ry + 18 * dpr, bwid, bhh, 'Confirm sale', confirmBin, { fs: 12 * dpr, bg: total > 0 ? 'rgba(40,110,60,.95)' : 'rgba(60,70,80,.9)' });
+  btn(bx + bw - pad - 2 * bwid - gap, ry + 18 * dpr, bwid, bhh, 'Cancel', toggleInv, { fs: 12 * dpr });
+  if (binItems.length) txt('Tap an item to take it back', bx + pad, ry + 18 * dpr + bhh / 2, 10 * dpr, 'rgba(255,255,255,.55)');
+}
 function doAction() {   // use the held hotbar item on the tile in front
-  const it = slots[active], tool = it && TOOLS[it.id]; if (!tool) return;
-  actionCd = ACT_CD; swingT = SWING;
-  if (tool.hits) { const o = findTarget(tool.hits); if (o) hitObj(o); }
-  else if (toastT <= 0) toast(`${ITEMS[it.id].n}: coming in a later update`);
+  const it = slots[active], a = resolveAction(it);
+  if (a.kind === 'none') { if (it && TOOLS[it.id]) { actionCd = ACT_CD; swingT = SWING; } return; }
+  actionCd = ACT_CD; if (a.swing) swingT = SWING;
+  switch (a.kind) {
+    case 'hit': hitObj(a.o); break;
+    case 'till': tillTile(a.tx, a.ty); break;
+    case 'water': waterTile(a.tx, a.ty); break;
+    case 'refill': canWater = CAN_CAP[canTier]; toast('Watering can refilled'); break;
+    case 'plant': plantSeed(a.tx, a.ty, it); break;
+    case 'fert': fertilise(a.tx, a.ty, it); break;
+    case 'harvest': harvestCrop(a.tx, a.ty); break;
+    case 'clear': clearCrop(a.tx, a.ty); break;
+    case 'bin': openBin(); break;
+    case 'soon': if (toastT <= 0) toast(`${ITEMS[it.id].n}: coming in a later update`); break;
+  }
 }
 function updateWorld(dt) {
   for (const o of World.objs) {
@@ -556,16 +728,41 @@ function updateWorld(dt) {
     if (d.age < 0.35) continue;
     const dx = player.x - d.x, dy = (player.y - 4) - d.y, dist = Math.hypot(dx, dy);
     if (dist < 28 && dist > 0.1) { const m = Math.min(dist, 140 * dt); d.x += dx / dist * m; d.y += dy / dist * m; }
-    if (dist < 10) { const left = addItem(d.id, d.n); if (left <= 0) drops.splice(i, 1); else { d.n = left; d.age = -2; toast('Backpack full'); } }
+    if (dist < 10) { const left = addItem(d.id, d.n, d.q); if (left <= 0) drops.splice(i, 1); else { d.n = left; d.age = -2; toast('Backpack full'); } }
   }
 }
 function regrowAll() { for (const o of World.objs) if (o.gone) { o.gone = false; o.hp = undefined; } }
 function resetMap() { regrowAll(); drops.length = 0; }
-function drawTarget() {   // highlight the tile in front when holding a tool
-  const it = slots[active], tool = it && TOOLS[it.id]; if (!tool || paused || invOpen) return;
-  const o = tool.hits ? findTarget(tool.hits) : null, p = facePoint(16), tx = o ? o.x : p.tx, ty = o ? o.y : p.ty;
-  ctx.fillStyle = o ? 'rgba(124,252,138,.22)' : 'rgba(255,255,255,.08)'; ctx.fillRect(tx * TILE, ty * TILE, TILE, TILE);
-  ctx.lineWidth = 1; ctx.strokeStyle = o ? '#7CFC8A' : 'rgba(255,255,255,.4)'; ctx.strokeRect(tx * TILE + 0.5, ty * TILE + 0.5, TILE - 1, TILE - 1);
+function drawTarget() {   // highlight the tile USE would act on (green = something will happen)
+  if (paused || invOpen) return;
+  const it = slots[active], a = resolveAction(it), usable = it && (TOOLS[it.id] || SEED[it.id] || FERT[it.id]);
+  if (a.kind === 'none' && !usable) return;
+  const ok = a.kind !== 'none' && a.kind !== 'soon';
+  ctx.fillStyle = ok ? 'rgba(124,252,138,.22)' : 'rgba(255,255,255,.08)'; ctx.fillRect(a.tx * TILE, a.ty * TILE, TILE, TILE);
+  ctx.lineWidth = 1; ctx.strokeStyle = ok ? '#7CFC8A' : 'rgba(255,255,255,.4)'; ctx.strokeRect(a.tx * TILE + 0.5, a.ty * TILE + 0.5, TILE - 1, TILE - 1);
+}
+function drawSoil(x0, y0, x1, y1) {   // tilled / watered soil, fertiliser pip
+  for (const [k, s] of soil) {
+    const tx = k % MW, ty = (k / MW) | 0; if (tx < x0 || tx > x1 || ty < y0 || ty > y1) continue;
+    const px = tx * TILE, py = ty * TILE;
+    ctx.fillStyle = s.water ? '#4a2b17' : '#7a4b2a'; ctx.fillRect(px, py, TILE, TILE);
+    ctx.fillStyle = s.water ? '#3a2111' : '#63391d'; ctx.fillRect(px, py + 3, TILE, 2); ctx.fillRect(px, py + 8, TILE, 2); ctx.fillRect(px, py + 13, TILE, 2);
+    if (s.fert) { ctx.fillStyle = ['', '#cfd8e3', '#7fd0e6', '#ffd75e', '#ff7ae0'][s.fert]; ctx.fillRect(px + 1, py + 1, 2, 2); }
+  }
+}
+function drawCrop(e) {   // placeholder crop sprites: growth stages, ripe fruit, withered
+  const c = e.crop, cx = e.tx * TILE + 8, by0 = e.ty * TILE + 14;
+  if (c.withered) { ctx.fillStyle = '#7a5a34'; ctx.fillRect(cx - 1, by0 - 7, 2, 7); ctx.fillRect(cx - 3, by0 - 8, 2, 2); ctx.fillRect(cx + 1, by0 - 6, 3, 2); return; }
+  const r = c.age / CROPS[c.id].days, ripe = r >= 1;
+  ctx.fillStyle = '#3f9a45';
+  if (r <= 0) { ctx.fillRect(cx - 1, by0 - 2, 2, 2); return; }
+  if (r < 0.34) { ctx.fillRect(cx - 1, by0 - 4, 2, 4); ctx.fillStyle = '#58b94f'; ctx.fillRect(cx - 3, by0 - 4, 2, 2); ctx.fillRect(cx + 1, by0 - 3, 2, 2); return; }
+  const h = r < 0.67 ? 7 : 9;
+  ctx.fillRect(cx - 1, by0 - h, 2, h); ctx.fillStyle = '#58b94f'; ctx.fillRect(cx - 4, by0 - h, 3, 2); ctx.fillRect(cx + 1, by0 - h + 2, 3, 2); if (h > 7) ctx.fillRect(cx - 4, by0 - 4, 3, 2);
+  if (!ripe) return;
+  if (c.id === 'turnip') { ctx.fillStyle = '#c04fa0'; ctx.fillRect(cx - 3, by0 - 5, 6, 3); ctx.fillStyle = '#f0e6e6'; ctx.fillRect(cx - 3, by0 - 2, 6, 2); }
+  else if (c.id === 'tomato') { ctx.fillStyle = '#d94a3a'; ctx.fillRect(cx - 5, by0 - 9, 3, 3); ctx.fillRect(cx + 2, by0 - 6, 3, 3); ctx.fillRect(cx - 4, by0 - 4, 3, 3); }
+  else { ctx.fillStyle = '#e8883a'; ctx.fillRect(cx - 4, by0 - 6, 8, 6); ctx.fillStyle = '#c9692a'; ctx.fillRect(cx - 1, by0 - 6, 1, 6); ctx.fillStyle = '#3f9a45'; ctx.fillRect(cx - 1, by0 - 8, 2, 2); }
 }
 function drawDrop(d) {
   const ic = ICONS[d.id]; if (!ic) return;
@@ -586,7 +783,7 @@ function drawTile(t, x, y, time) {
   } else if (t === T.SAND) {
     if (h % 4 === 0) { ctx.fillStyle = '#d1bb78'; ctx.fillRect(px + (h >> 3) % 13 + 1, py + (h >> 6) % 13 + 1, 2, 1); }
   } else if (t === T.DIRT) {
-    ctx.fillStyle = '#744a2a'; ctx.fillRect(px, py + 3, TILE, 1); ctx.fillRect(px, py + 11, TILE, 1);
+    ctx.fillStyle = '#7d5532'; if (h % 3 === 0) ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 2, 1);
   } else if (t === T.SHALLOW) {
     if (Math.sin(time * 2 + x * 0.8 + y * 0.5) > 0.6) { ctx.fillStyle = '#7fd0e6'; ctx.fillRect(px + 4, py + 6, 6, 1); }
   } else if (h % 7 === 0) { ctx.fillStyle = '#2d6e9c'; ctx.fillRect(px + (h >> 3) % 10 + 2, py + (h >> 6) % 12 + 2, 4, 1); }
@@ -607,6 +804,12 @@ function drawObj(o) {
   } else if (o.k === 'fence') {
     ctx.fillStyle = '#9b7648'; ctx.fillRect(px, bottom - 9, TILE, 2); ctx.fillRect(px, bottom - 5, TILE, 2);
     ctx.fillStyle = '#7a5a34'; ctx.fillRect(px + 6, bottom - 12, 4, 12);
+  } else if (o.k === 'bin') {
+    const w = o.w * TILE;
+    ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(px, bottom - 3, w, 3);
+    ctx.fillStyle = '#8a5a35'; ctx.fillRect(px + 1, bottom - 13, w - 2, 12);
+    ctx.fillStyle = '#6b4423'; ctx.fillRect(px + 1, bottom - 13, w - 2, 3);
+    ctx.fillStyle = '#c9a26b'; ctx.fillRect(px + 3, bottom - 9, w - 6, 2); ctx.fillRect(px + 3, bottom - 5, w - 6, 2);
   } else if (o.k === 'house') {
     const w = o.w * TILE;
     ctx.fillStyle = '#c9a26b'; ctx.fillRect(px, bottom - 32, w, 32);
@@ -664,14 +867,30 @@ function drawSlot(i, x, y, s, o = {}) {
   ctx.fillStyle = 'rgba(20,30,45,.82)'; ctx.fillRect(x, y, s, s);
   const lw = Math.max(2, s * 0.06); ctx.lineWidth = lw;
   ctx.strokeStyle = o.sel ? '#ffd75e' : o.act ? '#ffffff' : 'rgba(255,255,255,.35)'; ctx.strokeRect(x + lw / 2, y + lw / 2, s - lw, s - lw);
-  const it = slots[i];
-  if (it) { drawIcon(it.id, x, y, s); if (it.n > 1) txt(String(it.n), x + s - 3 * dpr, y + s * 0.8, s * 0.26, '#fff', 'right', true); }
+  const it = o.item !== undefined ? o.item : slots[i];
+  if (it) {
+    drawIcon(it.id, x, y, s);
+    if (it.n > 1) txt(String(it.n), x + s - 3 * dpr, y + s * 0.8, s * 0.26, '#fff', 'right', true);
+    if (it.q) { drawStar(x + s * 0.2, y + s * 0.78, s * 0.13, '#ffd75e'); txt(String(it.q), x + s * 0.36, y + s * 0.8, s * 0.22, '#ffd75e', 'left', true); }
+    if (it.id === 'watering_can') { const wx = x + s * 0.12, ww = s * 0.76, wy = y + s * 0.88; ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(wx, wy, ww, s * 0.07); ctx.fillStyle = '#4aa3c7'; ctx.fillRect(wx, wy, ww * canWater / CAN_CAP[canTier], s * 0.07); }
+  }
   if (o.num != null) txt(String(o.num), x + 3 * dpr, y + s * 0.17, s * 0.24, 'rgba(255,255,255,.7)');
 }
 
+const QMULT = [1, 1, 1.25, 1.5, 1.75, 2];   // value multiplier by star quality
+const stackValue = it => Math.round(ITEMS[it.id].v * it.n * QMULT[it.q || 1]);
+function drawStar(cx, cy, r, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r; ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); }
+  ctx.closePath(); ctx.fill();
+}
 function tipLines(it) {
-  const d = ITEMS[it.id], L = [{ t: d.n + (it.n > 1 ? `  x${it.n}` : ''), c: '#ffd75e', b: true }, { t: d.d, c: '#fff' }];
-  if (d.v != null) L.push({ t: `Value: ${d.v * it.n}${CURRENCY}`, c: '#9be89b' });
+  const d = ITEMS[it.id], L = [{ t: d.n + (it.n > 1 ? `  x${it.n}` : ''), c: '#ffd75e', b: true }];
+  if (d.quality) L.push({ t: `Quality: ${it.q || 1}/5 stars`, c: '#ffd75e' });
+  L.push({ t: d.d, c: '#fff' });
+  const cr = SEED[it.id]; if (cr) L.push({ t: `Season: ${CROPS[cr].seasons.map(i => SEASONS[i]).join(', ')}`, c: '#9fd3ff' });
+  if (it.id === 'watering_can') L.push({ t: `Water: ${canWater}/${CAN_CAP[canTier]}`, c: '#7fd0e6' });
+  if (d.v != null) L.push({ t: `Value: ${stackValue(it)}${CURRENCY}`, c: '#9be89b' });
   return L;
 }
 const by = (hy, size, f) => hy + size * f;
@@ -711,9 +930,9 @@ function drawHUD() {
   txt(`${GAME} v${VERSION}`, W - safe.r - 12 * dpr, safe.t + 14 * dpr, 11 * dpr, 'rgba(255,255,255,.7)', 'right');
   drawClock();
   if (debug) {
-    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`];
-    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 78 * dpr, 230 * dpr, (lines.length * 15 + 8) * dpr);
-    lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (92 + i * 15) * dpr, 11 * dpr, '#fff'));
+    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`, `facing ${soilInfo()}`];
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 112 * dpr, 330 * dpr, (lines.length * 15 + 8) * dpr);
+    lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (126 + i * 15) * dpr, 11 * dpr, '#fff'));
   }
   if (hint > 0) { ctx.globalAlpha = Math.min(1, hint); txt('Touch and drag to move  |  WASD / arrows', W / 2, hy - (hot ? 32 : 14) * dpr, 12 * dpr, '#fff', 'center'); ctx.globalAlpha = 1; }
 }
@@ -722,7 +941,9 @@ function drawInventory() {
   dim();
   const { size, gap } = slotMetrics(), rows = unlocked() / 10, pad = 12 * dpr, hdr = 36 * dpr, ftr = 66 * dpr;
   const pw = 10 * size + 9 * gap + 2 * pad, ph = hdr + rows * (size + gap) - gap + ftr + pad;
-  const px = (canvas.width - pw) / 2, py = Math.max(safe.t + 8 * dpr, (canvas.height - ph) / 2);
+  const binH = hdr + size + gap + 66 * dpr, blockH = ph + (binOpen ? binH + 8 * dpr : 0);
+  const top = Math.max(safe.t + 8 * dpr, (canvas.height - blockH) / 2), px = (canvas.width - pw) / 2, py = top + (binOpen ? binH + 8 * dpr : 0);
+  if (binOpen) drawBin(px, top, pw, binH, size, gap, pad, hdr);
   invLayout = { px, py, pad, hdr, size, gap, rows };
   panel(px, py, pw, ph);
   txt(`Backpack  ${unlocked()}/${MAXSLOTS} slots`, px + pad, py + hdr / 2 + 2 * dpr, 14 * dpr, '#fff', 'left', true);
@@ -730,7 +951,7 @@ function drawInventory() {
   for (let i = 0; i < unlocked(); i++) { const r = slotRect(i); drawSlot(i, r.x, r.y, size, { sel: i === selSlot, num: i < HOTBAR ? (i + 1) % 10 : null }); }
   const fy = py + hdr + rows * (size + gap) - gap + 10 * dpr, it = slots[selSlot];
   if (it && !drag.held) tipLines(it).forEach((l, i) => txt(l.t, px + pad, fy + (i + 0.5) * 15 * dpr, 11 * dpr, l.c, 'left', l.b));
-  else txt('Tap: select  |  Drag: move  |  Hold stack: split', px + pad, fy + 8 * dpr, 11 * dpr, '#cfd8e3');
+  else txt(binOpen ? 'Drag items up into the bin to ship them' : 'Tap: select  |  Drag: move  |  Hold stack: split', px + pad, fy + 8 * dpr, 11 * dpr, '#cfd8e3');
   if (drag.held) {   // carried item follows the pointer; target slot highlighted
     const ti = slotAt(drag.x, drag.y);
     if (ti >= 0) { const r = slotRect(ti); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#ffd75e'; ctx.strokeRect(r.x, r.y, r.s, r.s); }
@@ -795,7 +1016,7 @@ function drawPause() {
 
 // Dev kit: test tools (to be hidden before release). Buttons fire on release so scrolling the list won't trigger them.
 function drawDev(vx, vy, cw, chh) {
-  const bh = 42 * dpr, g = 8 * dpr, rows = 19, total = rows * (bh + g);
+  const bh = 42 * dpr, g = 8 * dpr, rows = 25, total = rows * (bh + g);
   clScroll = Math.min(0, Math.max(-Math.max(0, total - chh), clScroll));
   ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
   let cy = vy + clScroll;
@@ -817,6 +1038,11 @@ function drawDev(vx, vy, cw, chh) {
   stepper(`Time speed: ${timeSpeed}x`, () => { timeSpeed = TIME_SPEEDS[Math.max(0, TIME_SPEEDS.indexOf(timeSpeed) - 1)]; }, () => { timeSpeed = TIME_SPEEDS[Math.min(TIME_SPEEDS.length - 1, TIME_SPEEDS.indexOf(timeSpeed) + 1)]; }); cy += bh + g;
   B(vx, half, `Freeze time: ${timeFrozen ? 'ON' : 'OFF'}`, () => { timeFrozen = !timeFrozen; }, { bg: timeFrozen ? 'rgba(40,110,60,.95)' : undefined }); B(vx + half + g, half, 'Skip to next day', startNewDay); cy += bh + g;
   B(vx, half, 'Regrow all now', regrowAll); B(vx + half + g, half, 'Reset map', resetMap); cy += bh + g;
+  txt('Farming', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
+  stepper(`Watering can: ${CAN_CAP[canTier]} tiles`, () => { canTier = Math.max(0, canTier - 1); canWater = Math.min(canWater, CAN_CAP[canTier]); }, () => { canTier = Math.min(CAN_CAP.length - 1, canTier + 1); canWater = CAN_CAP[canTier]; }); cy += bh + g;
+  B(vx, half, 'Fill can', () => { canWater = CAN_CAP[canTier]; }); B(vx + half + g, half, 'Water all tilled', () => { for (const sl of soil.values()) sl.water = true; }); cy += bh + g;
+  stepper(`Crop luck: ${Math.round(luck * 100)}%`, () => { luck = LUCKS[Math.max(0, LUCKS.indexOf(luck) - 1)]; }, () => { luck = LUCKS[Math.min(LUCKS.length - 1, LUCKS.indexOf(luck) + 1)]; }); cy += bh + g;
+  B(vx, half, 'Add 100 gold', () => { gold += 100; }); B(vx + half + g, half, 'Clear farmland', () => { soil.clear(); }); cy += bh + g;
   txt('Teleport', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
   B(vx, third, 'Spawn', () => teleport(World.spawn.x, World.spawn.y)); B(vx + third + g, third, 'Farm', () => teleport((World.FARM.x + World.FARM.w / 2) * TILE, (World.FARM.y + World.FARM.h / 2) * TILE)); B(vx + 2 * (third + g), third, 'Town', () => teleport((World.TOWN.x + World.TOWN.w / 2) * TILE, (World.TOWN.y + 1.5) * TILE)); cy += bh + g;
   B(vx, cw, resetArm ? 'Tap again to confirm reset' : 'Reset game (deletes save)', () => { if (resetArm) { resetGame(); resetArm = false; } else resetArm = true; }, { bg: resetArm ? 'rgba(150,40,40,.95)' : undefined }); cy += bh + g;
@@ -843,12 +1069,14 @@ function render(time) {
   const x0 = Math.max(0, Math.floor(cx / TILE)), x1 = Math.min(MW - 1, Math.floor((cx + vw) / TILE));
   const y0 = Math.max(0, Math.floor(cy / TILE)), y1 = Math.min(MH - 1, Math.floor((cy + vh) / TILE));
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) drawTile(World.at(x, y), x, y, time);
+  drawSoil(x0, y0, x1, y1);
   drawTarget();
   const list = [player];  // depth sort: drawn in order of bottom edge
   for (const o of World.objs) if (o.x + o.w + 2 >= x0 && o.x - 2 <= x1 && o.y + o.h + 4 >= y0 && o.y - 2 <= y1) list.push(o);
   for (const d of drops) list.push(d);
+  for (const [k, sl] of soil) if (sl.crop) { const tx = k % MW, ty = (k / MW) | 0; if (tx >= x0 - 1 && tx <= x1 + 1 && ty >= y0 - 1 && ty <= y1 + 1) list.push({ k: 'crop', tx, ty, crop: sl.crop, sy: (ty + 1) * TILE - 2 }); }
   list.sort((a, b) => a.sy - b.sy);
-  for (const e of list) { if (e === player) { player.draw(ctx); drawHeld(); } else if (e.k === 'drop') drawDrop(e); else drawObj(e); }
+  for (const e of list) { if (e === player) { player.draw(ctx); drawHeld(); } else if (e.k === 'drop') drawDrop(e); else if (e.k === 'crop') drawCrop(e); else drawObj(e); }
   if (debug) drawDebugWorld();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0); ui = [];
