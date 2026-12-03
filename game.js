@@ -193,10 +193,19 @@ class Player {
 
 
 // ===================== MAIN =====================
-const VERSION = '0.1.4', GAME = 'Windhaven Cove';
+const VERSION = '0.1.5', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.1.5', t: 'Time, calendar and day/night', c: [
+    'Clock and calendar: 12 months of 28 days (placeholder names), 7-day weeks, 4 seasons; new games start in Year 0, in the last days of winter',
+    '20-minute days from 6:00 AM to 2:00 AM; time pauses in menus; the clock holds at 2:00 AM',
+    'Clock panel in the top left; version label moved above the pause and debug buttons',
+    'Day/night lighting with a dark night and a faint glow around the player; placeholder colour shifts for each season',
+    'Trees (5 days) and rocks (3 days) now regrow by in-game days',
+    'Temporary "Sleep until morning" button in the pause menu starts the next day',
+    'Item tooltips show the value of the whole stack',
+    'Dev Kit: set time, month, day, year and season, time speed, freeze time, skip to next day'] },
   { v: '0.1.4', t: 'Tools and resource gathering', c: [
     'USE button on touch (hold to repeat); Space, E, Enter or a mouse click on desktop',
     'Facing tile highlight when holding a tool (green when it can hit something)',
@@ -301,6 +310,8 @@ const ICONS = {
 };
 const MAXSLOTS = 40, HOTBAR = 10, HOLD_MS = 450;
 const drops = [];   // items lying on the ground
+const DAY_START = 360, DAY_END = 1560;   // 6:00 AM to 2:00 AM, in game minutes (1 game minute = 1 real second at 1x)
+const clock = { year: 0, month: 12, day: 26, min: DAY_START };   // new game: Year 0, last month of winter, day 26
 const slots = new Array(MAXSLOTS).fill(null);   // slots 0-9 = hotbar, 10+ = backpack rows
 let tier = 0, active = 0, selSlot = -1, speedMul = 1, hotTipT = 0;   // tier 0 = hotbar only ... tier 3 = 40 slots
 const SPEEDS = [0.5, 1, 1.5, 2, 3];
@@ -390,6 +401,7 @@ Input.onRelease = (x, y) => {
 const SAVE_KEY = 'windhaven_cove_save';
 function saveGame() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: VERSION, slots, tier, active, zoomIdx, x: Math.round(player.x), y: Math.round(player.y),
+      clock: { ...clock },
       gone: World.objs.map((o, i) => o.gone ? [i, Math.round(o.rg)] : null).filter(Boolean),
       drops: drops.map(d => ({ id: d.id, n: d.n, x: Math.round(d.x), y: Math.round(d.y) })) })); } catch (e) {}
 }
@@ -404,7 +416,9 @@ function loadGame() {
     if (Number.isInteger(d.tier)) tier = Math.max(0, Math.min(3, d.tier));
     if (Number.isInteger(d.active) && d.active >= 0 && d.active < HOTBAR) active = d.active;
     if (Number.isInteger(d.zoomIdx) && d.zoomIdx >= 0 && d.zoomIdx < ZOOMS.length) zoomIdx = d.zoomIdx;
-    if (Array.isArray(d.gone)) for (const g of d.gone) { const o = Array.isArray(g) && World.objs[g[0]]; if (o && (o.k === 'tree' || o.k === 'rock') && Number.isFinite(g[1])) { o.gone = true; o.rg = Math.max(1, g[1]); } }
+    const c = d.clock;
+    if (c && Number.isInteger(c.year) && c.year >= 0 && Number.isInteger(c.month) && c.month >= 1 && c.month <= 12 && Number.isInteger(c.day) && c.day >= 1 && c.day <= 28 && Number.isFinite(c.min)) Object.assign(clock, { year: c.year, month: c.month, day: c.day, min: Math.max(DAY_START, Math.min(DAY_END, c.min)) });
+    if (Array.isArray(d.gone)) for (const g of d.gone) { const o = Array.isArray(g) && World.objs[g[0]]; if (o && (o.k === 'tree' || o.k === 'rock') && Number.isFinite(g[1])) { o.gone = true; o.rg = Math.max(1, Math.min(5, g[1])); } }
     if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) if (q && ITEMS[q.id] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: q.id, n: Math.min(q.n, ITEMS[q.id].max), x: q.x, y: q.y, age: 1, sy: q.y });
     if (Number.isFinite(d.x) && Number.isFinite(d.y) && !World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; }
   } catch (e) {}
@@ -415,7 +429,7 @@ function teleport(x, y) {
 }
 function resetGame() {
   try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1; resetMap(); regrowMul = 1; instaBreak = false;
+  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1; resetMap(); regrowMul = 1; instaBreak = false; Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
   teleport(World.spawn.x, World.spawn.y); resize(); saveGame();
 }
 loadGame(); resize();
@@ -445,14 +459,70 @@ function update(dt) {
   player.update(dt, Input.vector());
   actionCd = Math.max(0, actionCd - dt); swingT = Math.max(0, swingT - dt); toastT = Math.max(0, toastT - dt);
   if (actionCd <= 0 && Input.consumeAction()) doAction();
-  updateWorld(dt);
+  updateWorld(dt); updateClock(dt);
   const c = camTarget(), k = 1 - Math.pow(0.001, dt);
   cam.x += (c.x - cam.x) * k; cam.y += (c.y - cam.y) * k;
   hint = Math.max(0, hint - dt);
 }
 
+// ---------- time and calendar ----------
+const MONTH_NAMES = ['Month 1', 'Month 2', 'Month 3', 'Month 4', 'Month 5', 'Month 6', 'Month 7', 'Month 8', 'Month 9', 'Month 10', 'Month 11', 'Month 12']; // PLACEHOLDERS - replace with the final island month names
+const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'], WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const SEASON_COLORS = ['#9be89b', '#ffd75e', '#ff9a4d', '#9fd3ff'];   // 3 months per season: months 1-3 spring ... 10-12 winter
+const GRASS = [['#5a9e3f', '#4c8a35', '#6fb44a'], ['#6bab3a', '#5a9630', '#82c24a'], ['#a8923f', '#8f7a33', '#c2a84f'], ['#dfe8ef', '#c8d6e0', '#f4f8fb']];
+const CANOPY = [['#2f7a34', '#3f9a45'], ['#2d8a32', '#45b04c'], ['#c4622a', '#e08a35'], ['#58807a', '#a9c8c2']];
+const SEASON_TINT = [null, [255, 225, 120, 0.07], [255, 140, 50, 0.12], [190, 215, 255, 0.16]];
+const LIGHT = [[360, 255, 170, 120, 0.22], [480, 255, 255, 255, 0], [1020, 255, 255, 255, 0], [1140, 255, 140, 70, 0.28], [1260, 20, 30, 80, 0.55], [1320, 10, 15, 60, 0.72], [1560, 5, 8, 40, 0.78]];
+const TIME_SPEEDS = [1, 5, 20, 60];
+let timeSpeed = 1, timeFrozen = false, lateNotified = false, fadeT = 0;
+const seasonIdx = () => Math.floor((clock.month - 1) / 3);
+function fmtTime(m) { const h = Math.floor(m / 60) % 24, mm = Math.floor((m % 60) / 10) * 10; return `${h % 12 || 12}:${String(mm).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; }
+function updateClock(dt) {
+  if (timeFrozen || clock.min >= DAY_END) return;
+  clock.min = Math.min(DAY_END, clock.min + dt * timeSpeed);
+  if (clock.min >= DAY_END && !lateNotified) { lateNotified = true; toast('It is very late. Sleep from the pause menu (temporary).'); }
+}
+function overlapsPlayer(o) { const h = player.hb, b = o.hb; return h.x < b.x + b.w + 2 && h.x + h.w > b.x - 2 && h.y < b.y + b.h + 2 && h.y + h.h > b.y - 2; }
+function startNewDay() {   // advance the calendar; growth and regrowth tick once per new day
+  clock.day++; if (clock.day > 28) { clock.day = 1; clock.month++; if (clock.month > 12) { clock.month = 1; clock.year++; } }
+  clock.min = DAY_START; lateNotified = false;
+  for (const o of World.objs) if (o.gone) { o.rg -= 1; if (o.rg <= 0) { if (overlapsPlayer(o)) o.rg = 1; else { o.gone = false; o.hp = undefined; } } }
+  fadeT = 1.2; saveGame();
+}
+function sleepUntilMorning() { paused = false; Input.reset(); startNewDay(); }   // temporary stand-in for a bed
+function setDate(y, m, d) {   // season always follows the month
+  if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; }
+  Object.assign(clock, { year: Math.max(0, y), month: m, day: Math.max(1, Math.min(28, d)) });
+}
+function setTimeStep(d) { clock.min = Math.max(DAY_START, Math.min(DAY_END, Math.round(clock.min / 60) * 60 + d)); lateNotified = clock.min >= DAY_END; }
+function lightAt(m) {
+  for (let i = 1; i < LIGHT.length; i++) if (m <= LIGHT[i][0]) { const a = LIGHT[i - 1], b = LIGHT[i], t = (m - a[0]) / (b[0] - a[0]); return [1, 2, 3, 4].map(k => a[k] + (b[k] - a[k]) * t); }
+  return LIGHT[LIGHT.length - 1].slice(1);
+}
+function drawLight() {   // season tint + day/night overlay, with a soft glow around the player at night
+  const W = canvas.width, H = canvas.height, st = SEASON_TINT[seasonIdx()];
+  if (st) { ctx.fillStyle = `rgba(${st[0]},${st[1]},${st[2]},${st[3]})`; ctx.fillRect(0, 0, W, H); }
+  const [r, g, b, a] = lightAt(clock.min); if (a <= 0.005) return;
+  const gl = Math.max(0, Math.min(1, (a - 0.3) / 0.4)), c = `${Math.round(r)},${Math.round(g)},${Math.round(b)}`;
+  if (gl > 0) {
+    const cx = (player.x - Math.round(cam.x)) * scale, cy = (player.y - 10 - Math.round(cam.y)) * scale, R = 7 * TILE * scale;
+    const gr = ctx.createRadialGradient(cx, cy, R * 0.08, cx, cy, R);
+    gr.addColorStop(0, `rgba(${c},${a * (1 - 0.8 * gl)})`); gr.addColorStop(0.5, `rgba(${c},${a * (1 - 0.4 * gl)})`); gr.addColorStop(1, `rgba(${c},${a})`);
+    ctx.fillStyle = gr;
+  } else ctx.fillStyle = `rgba(${c},${a})`;
+  ctx.fillRect(0, 0, W, H);
+}
+function drawClock() {
+  const x = safe.l + 8 * dpr, y = safe.t + 8 * dpr, w = 170 * dpr, h = 62 * dpr, late = clock.min >= DAY_END;
+  ctx.fillStyle = 'rgba(14,24,38,.82)'; ctx.fillRect(x, y, w, h); ctx.lineWidth = 2 * dpr; ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.strokeRect(x, y, w, h);
+  txt(fmtTime(clock.min), x + 10 * dpr, y + 17 * dpr, 18 * dpr, late ? '#ff8a80' : '#fff', 'left', true);
+  txt(`${WEEKDAYS[(clock.day - 1) % 7]} ${clock.day}  ${MONTH_NAMES[clock.month - 1]}`, x + 10 * dpr, y + 37 * dpr, 12 * dpr, '#fff');
+  txt(`${SEASONS[seasonIdx()]}, Year ${clock.year}`, x + 10 * dpr, y + 52 * dpr, 11 * dpr, SEASON_COLORS[seasonIdx()]);
+}
+
 // ---------- tools, resources, ground items ----------
-const SWING = 0.28, ACT_CD = 0.4, REGROW = { tree: 240, rock: 180 }, MAXHP = { tree: 4, rock: 3 }, REGROW_STEPS = [1, 10, 60];
+// REGROW values are in in-game days
+const SWING = 0.28, ACT_CD = 0.4, REGROW = { tree: 5, rock: 3 }, MAXHP = { tree: 4, rock: 3 }, REGROW_STEPS = [1, 10, 60];
 const TOOLS = { axe: { hits: 'tree' }, pickaxe: { hits: 'rock' }, shovel: {}, hoe: {}, watering_can: {} };
 let regrowMul = 1, instaBreak = false, actionCd = 0, swingT = 0, toastMsg = '', toastT = 0;
 function toast(m) { toastMsg = m; toastT = 1.6; }
@@ -480,10 +550,6 @@ function doAction() {   // use the held hotbar item on the tile in front
 function updateWorld(dt) {
   for (const o of World.objs) {
     if (o.shake > 0) o.shake = Math.max(0, o.shake - dt);
-    if (o.gone) {
-      o.rg -= dt * regrowMul;
-      if (o.rg <= 0) { const h = player.hb, b = o.hb; if (h.x < b.x + b.w + 2 && h.x + h.w > b.x - 2 && h.y < b.y + b.h + 2 && h.y + h.h > b.y - 2) o.rg = 1; else { o.gone = false; o.hp = undefined; } }
-    }
   }
   for (let i = drops.length - 1; i >= 0; i--) {
     const d = drops[i]; d.age += dt; d.sy = d.y;
@@ -512,10 +578,11 @@ function drawDrop(d) {
 const hash = (x, y) => ((x * 73856093) ^ (y * 19349663)) >>> 0;
 function drawTile(t, x, y, time) {
   const px = x * TILE, py = y * TILE, h = hash(x, y);
-  ctx.fillStyle = ['#25608a', '#4aa3c7', '#e3cf8f', '#5a9e3f', '#8a5a35'][t]; ctx.fillRect(px, py, TILE, TILE);
+  const gp = GRASS[seasonIdx()];
+  ctx.fillStyle = ['#25608a', '#4aa3c7', '#e3cf8f', gp[0], '#8a5a35'][t]; ctx.fillRect(px, py, TILE, TILE);
   if (t === T.GRASS) {
-    if (h % 5 === 0) { ctx.fillStyle = '#4c8a35'; ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 2, 1); }
-    if (h % 11 === 0) { ctx.fillStyle = '#6fb44a'; ctx.fillRect(px + (h >> 4) % 12 + 2, py + (h >> 7) % 12 + 2, 1, 2); }
+    if (h % 5 === 0) { ctx.fillStyle = gp[1]; ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 2, 1); }
+    if (h % 11 === 0) { ctx.fillStyle = gp[2]; ctx.fillRect(px + (h >> 4) % 12 + 2, py + (h >> 7) % 12 + 2, 1, 2); }
   } else if (t === T.SAND) {
     if (h % 4 === 0) { ctx.fillStyle = '#d1bb78'; ctx.fillRect(px + (h >> 3) % 13 + 1, py + (h >> 6) % 13 + 1, 2, 1); }
   } else if (t === T.DIRT) {
@@ -528,11 +595,11 @@ function drawObj(o) {
   const sh = o.shake > 0 ? (Math.floor(o.shake * 50) % 2 ? 1 : -1) : 0, px = o.x * TILE + sh, bottom = (o.y + o.h) * TILE;
   if (o.gone) { if (o.k === 'tree') { ctx.fillStyle = '#6b4423'; ctx.fillRect(px + 4, bottom - 5, 8, 5); ctx.fillStyle = '#8a5a35'; ctx.fillRect(px + 5, bottom - 6, 6, 2); } return; }
   if (o.k === 'tree') {
-    const cx = px + 8;
+    const cx = px + 8, cp = CANOPY[seasonIdx()];
     ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(cx - 7, bottom - 3, 14, 3);
     ctx.fillStyle = '#6b4423'; ctx.fillRect(cx - 2, bottom - 9, 4, 9);
-    ctx.fillStyle = '#2f7a34'; ctx.fillRect(cx - 7, bottom - 21, 14, 10); ctx.fillRect(cx - 5, bottom - 25, 10, 4); ctx.fillRect(cx - 5, bottom - 12, 10, 3);
-    ctx.fillStyle = '#3f9a45'; ctx.fillRect(cx - 5, bottom - 22, 5, 4); ctx.fillRect(cx - 3, bottom - 25, 4, 2);
+    ctx.fillStyle = cp[0]; ctx.fillRect(cx - 7, bottom - 21, 14, 10); ctx.fillRect(cx - 5, bottom - 25, 10, 4); ctx.fillRect(cx - 5, bottom - 12, 10, 3);
+    ctx.fillStyle = cp[1]; ctx.fillRect(cx - 5, bottom - 22, 5, 4); ctx.fillRect(cx - 3, bottom - 25, 4, 2);
   } else if (o.k === 'rock') {
     ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(px + 1, bottom - 2, 14, 2);
     ctx.fillStyle = '#7d7f85'; ctx.fillRect(px + 2, bottom - 9, 12, 8); ctx.fillRect(px + 4, bottom - 11, 8, 2);
@@ -604,12 +671,12 @@ function drawSlot(i, x, y, s, o = {}) {
 
 function tipLines(it) {
   const d = ITEMS[it.id], L = [{ t: d.n + (it.n > 1 ? `  x${it.n}` : ''), c: '#ffd75e', b: true }, { t: d.d, c: '#fff' }];
-  if (d.v != null) L.push({ t: `Value: ${d.v}${CURRENCY}`, c: '#9be89b' });
+  if (d.v != null) L.push({ t: `Value: ${d.v * it.n}${CURRENCY}`, c: '#9be89b' });
   return L;
 }
 const by = (hy, size, f) => hy + size * f;
 function drawHUD() {
-  const W = canvas.width, H = canvas.height, s = 44 * dpr, y = safe.t + 12 * dpr;
+  const W = canvas.width, H = canvas.height, s = 44 * dpr, y = safe.t + 28 * dpr;
   const xD = W - safe.r - s - 12 * dpr, xP = xD - s - 8 * dpr;
   btn(xD, y, s, s, 'DBG', () => { debug = !debug; }, { bg: debug ? 'rgba(77,255,136,.55)' : 'rgba(0,0,0,.4)', fs: 12 * dpr });
   btn(xP, y, s, s, '', pauseGame, { bg: 'rgba(0,0,0,.4)' });
@@ -638,14 +705,15 @@ function drawHUD() {
 
   if (toastT > 0) {
     ctx.globalAlpha = Math.min(1, toastT); ctx.font = `bold ${13 * dpr}px monospace`;
-    const w = ctx.measureText(toastMsg).width + 24 * dpr, h = 28 * dpr, tx = (W - w) / 2, ty = safe.t + 70 * dpr;
+    const w = ctx.measureText(toastMsg).width + 24 * dpr, h = 28 * dpr, tx = (W - w) / 2, ty = canvas.height * 0.3;
     ctx.fillStyle = 'rgba(14,24,38,.9)'; ctx.fillRect(tx, ty, w, h); txt(toastMsg, W / 2, ty + h / 2, 13 * dpr, '#fff', 'center', true); ctx.globalAlpha = 1;
   }
-  txt(`${GAME} v${VERSION}`, safe.l + 12 * dpr, safe.t + 16 * dpr, 11 * dpr, 'rgba(255,255,255,.7)');
+  txt(`${GAME} v${VERSION}`, W - safe.r - 12 * dpr, safe.t + 14 * dpr, 11 * dpr, 'rgba(255,255,255,.7)', 'right');
+  drawClock();
   if (debug) {
     const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`];
-    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 30 * dpr, 230 * dpr, (lines.length * 15 + 8) * dpr);
-    lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (44 + i * 15) * dpr, 11 * dpr, '#fff'));
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 78 * dpr, 230 * dpr, (lines.length * 15 + 8) * dpr);
+    lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (92 + i * 15) * dpr, 11 * dpr, '#fff'));
   }
   if (hint > 0) { ctx.globalAlpha = Math.min(1, hint); txt('Touch and drag to move  |  WASD / arrows', W / 2, hy - (hot ? 32 : 14) * dpr, 12 * dpr, '#fff', 'center'); ctx.globalAlpha = 1; }
 }
@@ -712,7 +780,7 @@ function drawPause() {
     }
     drawDev(vx, vy, cw, chh); return;
   }
-  const pw = Math.min(availW, 360 * dpr), bh = 46 * dpr, g = 12 * dpr, ph = 50 * dpr + 4 * (bh + g) + 34 * dpr;
+  const pw = Math.min(availW, 360 * dpr), bh = 40 * dpr, g = 10 * dpr, ph = 50 * dpr + 5 * (bh + g) + 30 * dpr;
   const px = (W - pw) / 2, py = (H - ph) / 2; let y = py + 50 * dpr;
   panel(px, py, pw, ph);
   txt('PAUSED', W / 2, py + 28 * dpr, 20 * dpr, '#fff', 'center', true);
@@ -721,12 +789,13 @@ function drawPause() {
   txt(`Zoom ${zoomIdx + 1}/${ZOOMS.length}`, W / 2, y + bh / 2, 14 * dpr, '#fff', 'center', true); y += bh + g;
   btn(px + g, y, pw - 2 * g, bh, 'Changelog', () => openView('log')); y += bh + g;
   btn(px + g, y, pw - 2 * g, bh, 'Dev Kit', () => openView('dev'), { bg: 'rgba(60,90,60,.9)' }); y += bh + g;
+  btn(px + g, y, pw - 2 * g, bh, 'Sleep until morning (temp)', sleepUntilMorning, { bg: 'rgba(50,60,120,.95)' }); y += bh + g;
   txt(`${GAME} v${VERSION}`, W / 2, y + 8 * dpr, 11 * dpr, 'rgba(255,255,255,.6)', 'center');
 }
 
 // Dev kit: test tools (to be hidden before release). Buttons fire on release so scrolling the list won't trigger them.
 function drawDev(vx, vy, cw, chh) {
-  const bh = 42 * dpr, g = 8 * dpr, rows = 11, total = rows * (bh + g);
+  const bh = 42 * dpr, g = 8 * dpr, rows = 19, total = rows * (bh + g);
   clScroll = Math.min(0, Math.max(-Math.max(0, total - chh), clScroll));
   ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
   let cy = vy + clScroll;
@@ -739,7 +808,14 @@ function drawDev(vx, vy, cw, chh) {
   stepper(`Backpack: ${unlocked()} slots`, () => setTier(tier - 1), () => setTier(tier + 1)); cy += bh + g;
   stepper(`Walk speed: ${speedMul}x`, () => { speedMul = SPEEDS[Math.max(0, SPEEDS.indexOf(speedMul) - 1)]; }, () => { speedMul = SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speedMul) + 1)]; }); cy += bh + g;
   B(vx, cw, `Instant break: ${instaBreak ? 'ON' : 'OFF'}`, () => { instaBreak = !instaBreak; }, { bg: instaBreak ? 'rgba(40,110,60,.95)' : undefined }); cy += bh + g;
-  stepper(`Regrow speed: ${regrowMul}x`, () => { regrowMul = REGROW_STEPS[Math.max(0, REGROW_STEPS.indexOf(regrowMul) - 1)]; }, () => { regrowMul = REGROW_STEPS[Math.min(REGROW_STEPS.length - 1, REGROW_STEPS.indexOf(regrowMul) + 1)]; }); cy += bh + g;
+  txt('Time and date', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
+  stepper(`Time: ${fmtTime(clock.min)}`, () => setTimeStep(-60), () => setTimeStep(60)); cy += bh + g;
+  stepper(`Month: ${clock.month} (${SEASONS[seasonIdx()]})`, () => setDate(clock.year, clock.month - 1, clock.day), () => setDate(clock.year, clock.month + 1, clock.day)); cy += bh + g;
+  stepper(`Day: ${clock.day} (${WEEKDAYS[(clock.day - 1) % 7]})`, () => setDate(clock.year, clock.month, clock.day - 1), () => setDate(clock.year, clock.month, clock.day + 1)); cy += bh + g;
+  stepper(`Year: ${clock.year}`, () => setDate(clock.year - 1, clock.month, clock.day), () => setDate(clock.year + 1, clock.month, clock.day)); cy += bh + g;
+  const q4 = (cw - 3 * g) / 4; SEASONS.forEach((nm, i) => B(vx + i * (q4 + g), q4, nm, () => setDate(clock.year, i * 3 + 1, 1), { fs: 11 * dpr, bg: seasonIdx() === i ? 'rgba(40,110,60,.95)' : undefined })); cy += bh + g;
+  stepper(`Time speed: ${timeSpeed}x`, () => { timeSpeed = TIME_SPEEDS[Math.max(0, TIME_SPEEDS.indexOf(timeSpeed) - 1)]; }, () => { timeSpeed = TIME_SPEEDS[Math.min(TIME_SPEEDS.length - 1, TIME_SPEEDS.indexOf(timeSpeed) + 1)]; }); cy += bh + g;
+  B(vx, half, `Freeze time: ${timeFrozen ? 'ON' : 'OFF'}`, () => { timeFrozen = !timeFrozen; }, { bg: timeFrozen ? 'rgba(40,110,60,.95)' : undefined }); B(vx + half + g, half, 'Skip to next day', startNewDay); cy += bh + g;
   B(vx, half, 'Regrow all now', regrowAll); B(vx + half + g, half, 'Reset map', resetMap); cy += bh + g;
   txt('Teleport', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
   B(vx, third, 'Spawn', () => teleport(World.spawn.x, World.spawn.y)); B(vx + third + g, third, 'Farm', () => teleport((World.FARM.x + World.FARM.w / 2) * TILE, (World.FARM.y + World.FARM.h / 2) * TILE)); B(vx + 2 * (third + g), third, 'Town', () => teleport((World.TOWN.x + World.TOWN.w / 2) * TILE, (World.TOWN.y + 1.5) * TILE)); cy += bh + g;
@@ -776,6 +852,7 @@ function render(time) {
   if (debug) drawDebugWorld();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0); ui = [];
+  drawLight();
   const j = Input.joy;
   if (j.active) {
     const R = Input.radius();
@@ -783,6 +860,7 @@ function render(time) {
     ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.arc(j.x, j.y, R * 0.4, 0, 7); ctx.fill();
   }
   if (paused) drawPause(); else if (invOpen) drawInventory(); else drawHUD();
+  if (fadeT > 0) { ctx.fillStyle = `rgba(0,0,0,${Math.min(1, fadeT / 1.2)})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 }
 
@@ -792,7 +870,7 @@ function frame(now) {
   const dtr = Math.min(0.25, (now - last) / 1000); last = now; acc += dtr;
   if (paused || invOpen) acc = 0;
   while (acc >= STEP) { update(STEP); acc -= STEP; }
-  tickDrag(); hotTipT = Math.max(0, hotTipT - dtr);
+  tickDrag(); hotTipT = Math.max(0, hotTipT - dtr); fadeT = Math.max(0, fadeT - dtr);
   if (!paused) { saveT += dtr; if (saveT >= 3) { saveT = 0; saveGame(); } }
   render(now / 1000);
   frames++; if (now - fpsT >= 1000) { fps = frames; frames = 0; fpsT = now; }

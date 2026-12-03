@@ -16,6 +16,11 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 `index.html`, `game.js`, `style.css`, `manifest.json`, `README.md`, `assets/`
 
 ## Changelog
+### v0.1.5 - Time, calendar and day/night
+- Clock and calendar: 12 months of 28 days (placeholder names), 4 seasons, Year 0 start in the last days of winter
+- 20-minute days (6:00 AM to 2:00 AM), day/night lighting, placeholder season colours
+- Trees and rocks regrow by in-game days; temporary "Sleep until morning" in the pause menu
+- Stack value tooltips; Dev Kit time tools (time, date, season, speed, freeze, skip day)
 ### v0.1.4 - Tools and resource gathering
 - USE button (touch) / Space, E, Enter or mouse click (desktop); facing tile highlight
 - Axe chops trees (wood), pickaxe breaks rocks (stone); drops are picked up by walking near them
