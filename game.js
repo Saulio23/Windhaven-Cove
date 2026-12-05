@@ -8,6 +8,7 @@ const Input = (() => {
   const api = { dpr: 1, joy, onKey: () => {}, onScroll: () => {}, onWheel: () => {}, onPress: () => {}, onMove: () => {}, onRelease: () => {}, actionLatch: false, btnHeld: false };
 
   addEventListener('keydown', e => {
+    if (e.target && e.target.tagName === 'INPUT') return;   // typing in the name box
     if (KEYMAP[e.code]) { if (KEYMAP[e.code] === 'a') api.actionLatch = true; keys[KEYMAP[e.code]] = true; e.preventDefault(); return; }
     if (!e.repeat) api.onKey(e.code);
     if (['Backquote', 'F3', 'Escape', 'Tab'].includes(e.code)) e.preventDefault();
@@ -35,6 +36,7 @@ const Input = (() => {
       }
       canvas.setPointerCapture(e.pointerId);
       if (isBlocked()) { menuId = e.pointerId; sx = lastX = p.x; sy = lastY = p.y; pend = null; api.onPress(p.x, p.y, e.pointerType); return; }
+      if (e.pointerType === 'mouse') { if (e.button === 0) { btnId = e.pointerId; api.btnHeld = true; api.actionLatch = true; } return; }   // mouse: click = USE, hold repeats, never walks
       if (joy.active) return;
       Object.assign(joy, { id: e.pointerId, ox: p.x, oy: p.y, x: p.x, y: p.y, active: true, t: performance.now(), type: e.pointerType });
     });
@@ -180,23 +182,34 @@ class Player {
   }
 
   draw(ctx) {
-    const x = Math.round(this.x), y = Math.round(this.y), step = this.moving && Math.floor(this.anim * 8) % 2;
+    const x = Math.round(this.x), y = Math.round(this.y), step = this.moving && Math.floor(this.anim * 8) % 2, lk = lookColors();
     ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(x - 5, y - 2, 10, 3);
-    ctx.fillStyle = '#3b3b5c';
+    ctx.fillStyle = lk.pants;
     ctx.fillRect(x - 4, y - 5, 3, step ? 4 : 5); ctx.fillRect(x + 1, y - 5, 3, step ? 5 : 4);
-    ctx.fillStyle = '#d9534f'; ctx.fillRect(x - 5, y - 12, 10, 8);
-    ctx.fillStyle = '#f0c9a0'; ctx.fillRect(x - 4, y - 19, 8, 7);
-    ctx.fillStyle = '#4a2f1b'; ctx.fillRect(x - 4, y - 19, 8, this.fy < 0 ? 6 : 3);
+    ctx.fillStyle = lk.shirt; ctx.fillRect(x - 5, y - 12, 10, 8);
+    ctx.fillStyle = lk.skin; ctx.fillRect(x - 4, y - 19, 8, 7);
+    ctx.fillStyle = lk.hair; ctx.fillRect(x - 4, y - 19, 8, this.fy < 0 ? 6 : 3);
     if (this.fy >= 0) { ctx.fillStyle = '#222'; ctx.fillRect(x - 2 + this.fx, y - 15, 1, 2); ctx.fillRect(x + 1 + this.fx, y - 15, 1, 2); }
   }
 }
 
 
 // ===================== MAIN =====================
-const VERSION = '0.2', GAME = 'Windhaven Cove';
+const VERSION = '0.3', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.3', t: 'Main menu and save slots', c: [
+    'Title screen and Home screen: Continue, Single Player, Multiplayer, Settings, and Changelog',
+    '5 solo and 5 multiplayer save slots, each an independent farm; delete asks for a second tap to confirm',
+    'Character creator (name, skin tone, hair, shirt and trouser colours); every world has its own character',
+    'Settings: zoom, Developer mode (shows or hides the Dev Kit and debug button) and delete all data',
+    'Pause menu: Settings, Changelog and Save and exit to menu',
+    'Multiplayer list: Host runs a world offline for now; Join is coming soon',
+    'Saves from earlier versions become Solo slot 1',
+    'Shipping bin: no confirm button; items stay in the bin until the day ends and can be dragged back out',
+    'Inventory: tap shows info, hold splits a stack, drag moves items (tap-to-move removed)',
+    'PC: the mouse no longer walks the player; a click uses the item on the tile you are facing (hold repeats)'] },
   { v: '0.2', t: 'Farming', c: [
     'Hoe tills grass or dirt; tilled soil fades back after 3-5 days if left unplanted',
     'Seeds (turnip: spring, tomato: summer, pumpkin: autumn) can be planted in tilled soil in their season',
@@ -286,7 +299,7 @@ function resize() {
 }
 function setZoom(d) {
   zoomIdx = Math.max(0, Math.min(ZOOMS.length - 1, zoomIdx + d));
-  try { localStorage.setItem('wc_zoom', zoomIdx); } catch (e) {}
+  saveSettings();
   resize();
 }
 addEventListener('resize', resize); resize();
@@ -342,7 +355,7 @@ const clock = { year: 0, month: 12, day: 26, min: DAY_START };   // new game: Ye
 const CAN_CAP = [25, 40, 60, 85, 120];           // watering can capacity (tiles per fill) by tier
 const soil = new Map();                           // tilled tiles: key = y * MW + x -> { rev, water, fert, crop }
 let gold = 0, pendingGold = 0, canTier = 0, canWater = CAN_CAP[0];
-let binOpen = false, binRect = null, binHit = []; const binItems = [];   // shipping bin menu state
+let binOpen = false, binRect = null, binHit = [], binSel = -1; const binItems = [];   // shipping bin menu state
 function fixId(id) { return id === 'seeds' ? 'turnip_seeds' : id; }
 const slots = new Array(MAXSLOTS).fill(null);   // slots 0-9 = hotbar, 10+ = backpack rows
 let tier = 0, active = 0, selSlot = -1, speedMul = 1, hotTipT = 0;   // tier 0 = hotbar only ... tier 3 = 40 slots
@@ -355,15 +368,7 @@ function addItem(id, n, q) {   // quality items (crops) stack separately per sta
   for (let i = 0; i < u && n > 0; i++) { if (!slots[i]) { const a = Math.min(max, n); slots[i] = qq ? { id, n: a, q: qq } : { id, n: a }; n -= a; } }
   return n; // leftover that didn't fit
 }
-function slotTap(i) {   // tap-to-move: select an item, then tap another slot
-  if (selSlot < 0) { if (slots[i]) selSlot = i; return; }
-  if (selSlot === i) { selSlot = -1; return; }
-  const a = slots[selSlot], b = slots[i];
-  if (a && b && a.id === b.id && a.q === b.q && ITEMS[a.id].max > 1) {
-    const m = Math.min(ITEMS[a.id].max - b.n, a.n); b.n += m; a.n -= m; if (a.n <= 0) slots[selSlot] = null;
-  } else { slots[selSlot] = b; slots[i] = a; }
-  selSlot = -1;
-}
+function slotTap(i) { selSlot = (slots[i] && selSlot !== i) ? i : -1; }   // tap = select and show the tooltip (moving is drag only)
 function setTier(t) {
   tier = Math.max(0, Math.min(3, t)); selSlot = -1;
   for (let i = unlocked(); i < MAXSLOTS; i++) if (slots[i]) { const it = slots[i]; slots[i] = null; const left = addItem(it.id, it.n, it.q); if (left) slots[i] = { id: it.id, n: left, q: it.q }; }
@@ -389,13 +394,15 @@ function slotAt(x, y) {
 }
 function dragReturn() {   // put a carried item/half-stack back where it came from
   if (drag.held) {
-    if (drag.mode === 'split') { if (slots[drag.from]) slots[drag.from].n += drag.held.n; else slots[drag.from] = { ...drag.held }; }
+    if (drag.mode === 'bin' || drag.mode === 'binsplit') binAdd(drag.held);
+    else if (drag.mode === 'split') { if (slots[drag.from]) slots[drag.from].n += drag.held.n; else slots[drag.from] = { ...drag.held }; }
     else slots[drag.from] = drag.held;
   }
   drag.held = null; drag.down = false; drag.mode = '';
 }
 function dropHeld(i) {
   const h = drag.held, f = drag.from; if (!h) return;
+  if (drag.mode === 'bin' || drag.mode === 'binsplit') { placeFromBin(i); return; }
   const max = ITEMS[h.id].max;
   if (i < 0 || i === f) { dragReturn(); return; }
   const t = slots[i];
@@ -408,45 +415,74 @@ function dropHeld(i) {
   drag.held = null; drag.mode = ''; drag.down = false;
 }
 function tickDrag() {   // hold a stack for HOLD_MS to pick up half
-  if (!drag.down || drag.held || drag.moved || drag.from < 0) return;
-  const it = slots[drag.from];
+  if (!drag.down || drag.held || drag.moved) return;
+  const bin = drag.from < 0 && drag.binIdx >= 0, it = bin ? binItems[drag.binIdx] : (drag.from >= 0 ? slots[drag.from] : null);
   if (it && it.n >= 2 && performance.now() - drag.t >= HOLD_MS) {
-    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take, q: it.q }; drag.mode = 'split'; selSlot = -1;
+    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take, q: it.q }; drag.mode = bin ? 'binsplit' : 'split'; selSlot = -1; binSel = -1;
   }
 }
 Input.onPress = (x, y, type) => {
   if (!invOpen || paused) return;
-  Object.assign(drag, { down: true, from: slotAt(x, y), x, y, sx: x, sy: y, t: performance.now(), moved: false, held: null, mode: '', touch: type === 'touch' });
+  Object.assign(drag, { down: true, from: slotAt(x, y), binIdx: binOpen ? binCellAt(x, y) : -1, x, y, sx: x, sy: y, t: performance.now(), moved: false, held: null, mode: '', touch: type === 'touch' });
 };
 Input.onMove = (x, y) => {
   if (!drag.down) return;
   drag.x = x; drag.y = y;
   if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 8 * dpr) {
     drag.moved = true;
-    if (!drag.held && drag.from >= 0 && slots[drag.from]) { drag.held = slots[drag.from]; slots[drag.from] = null; drag.mode = 'drag'; selSlot = -1; }
+    if (!drag.held && drag.from >= 0 && slots[drag.from]) { drag.held = slots[drag.from]; slots[drag.from] = null; drag.mode = 'drag'; selSlot = -1; binSel = -1; }
+    else if (!drag.held && drag.binIdx >= 0 && binItems[drag.binIdx]) { drag.held = binItems.splice(drag.binIdx, 1)[0]; drag.mode = 'bin'; selSlot = -1; binSel = -1; }
   }
 };
 Input.onRelease = (x, y) => {
   if (!drag.down) return;
   drag.down = false;
-  if (drag.held) { if (binOpen && binRect && x >= binRect.x && x <= binRect.x + binRect.w && y >= binRect.y && y <= binRect.y + binRect.h) shipHeld(); else dropHeld(slotAt(x, y)); return; }
-  if (!drag.moved && binOpen) { const bh = binHit.find(r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h); if (bh) { returnBinItem(bh.idx); return; } }
-  if (!drag.moved) { const i = slotAt(x, y); if (i >= 0 && i === drag.from) slotTap(i); else selSlot = -1; }
+  if (drag.held) {
+    const inBin = binOpen && binRect && x >= binRect.x && x <= binRect.x + binRect.w && y >= binRect.y && y <= binRect.y + binRect.h;
+    if (inBin) { if (drag.mode === 'bin' || drag.mode === 'binsplit') dragReturn(); else shipHeld(); } else dropHeld(slotAt(x, y));
+    return;
+  }
+  if (!drag.moved && binOpen && drag.binIdx >= 0) { binSel = drag.binIdx; selSlot = -1; return; }   // tap a staged stack: show its tooltip
+  if (!drag.moved) { const i = slotAt(x, y); binSel = -1; if (i >= 0 && i === drag.from) slotTap(i); else selSlot = -1; }
 };
 
 // ---- save / load ----
-const SAVE_KEY = 'windhaven_cove_save';
-function saveGame() {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ v: VERSION, slots, tier, active, zoomIdx, x: Math.round(player.x), y: Math.round(player.y),
+const OLD_SAVE_KEY = 'windhaven_cove_save', SETTINGS_KEY = 'wc_settings', SAVE_VER = 3, SLOTS_PER_MODE = 5;
+const slotKey = (mode, id) => `wc_save_${mode}_${id}`;
+let scene = 'title', currentSave = null, playSeconds = 0, devMode = true, delArm = '', pendingSlot = null;
+const character = { name: 'Farmer', look: { skin: 1, hair: 1, shirt: 0, pants: 0 } };   // one per world; look is a plain object so it can grow and be copied later
+const SKIN_TONES = ['#f6d6b8', '#f0c9a0', '#e0a878', '#c68642', '#8d5524', '#5c3a21'];
+const HAIR_COLORS = ['#1a1a1a', '#4a2f1b', '#7a4a21', '#a0452e', '#d2691e', '#e0c068', '#9aa0a6', '#3a6fd8'];
+const SHIRT_COLORS = ['#d9534f', '#e8883a', '#e0c068', '#58b94f', '#4aa3c7', '#3a6fd8', '#a45bc7', '#f0e6e6'];
+const PANTS_COLORS = ['#3b3b5c', '#2b2b2b', '#5a4a3a', '#7a6a4a', '#3a5a8a', '#4a6a4a', '#8a3a3a', '#bdb7a8'];
+const LOOK_LEN = { skin: SKIN_TONES.length, hair: HAIR_COLORS.length, shirt: SHIRT_COLORS.length, pants: PANTS_COLORS.length };
+function lookColors(l = character.look) { return { skin: SKIN_TONES[l.skin] || SKIN_TONES[1], hair: HAIR_COLORS[l.hair] || HAIR_COLORS[1], shirt: SHIRT_COLORS[l.shirt] || SHIRT_COLORS[0], pants: PANTS_COLORS[l.pants] || PANTS_COLORS[0] }; }
+function loadSettings() {   // device-wide settings (not part of any save)
+  try {
+    const d = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (d) { if (Number.isInteger(d.zoomIdx) && d.zoomIdx >= 0 && d.zoomIdx < ZOOMS.length) zoomIdx = d.zoomIdx; if (typeof d.devMode === 'boolean') devMode = d.devMode; }
+    else { const z = parseInt(localStorage.getItem('wc_zoom')); if (z >= 0 && z < ZOOMS.length) zoomIdx = z; }
+  } catch (e) {}
+}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ zoomIdx, devMode })); } catch (e) {} }
+function saveGame() {   // writes the current slot (each farm is independent)
+  if (!currentSave) return;
+  try {
+    localStorage.setItem(slotKey(currentSave.mode, currentSave.id), JSON.stringify({
+      sv: SAVE_VER, v: VERSION, mode: currentSave.mode, savedAt: Date.now(), play: Math.floor(playSeconds),
+      char: { name: character.name, look: { ...character.look } },
+      slots, tier, active, x: Math.round(player.x), y: Math.round(player.y),
       clock: { ...clock }, gold, pendingGold, can: { w: canWater, t: canTier },
+      bin: binItems.map(b => ({ id: b.id, n: b.n, q: b.q })),
       soil: [...soil].map(([k, v]) => [k, { rev: v.rev, water: v.water ? 1 : 0, fert: v.fert || 0, crop: v.crop ? { id: v.crop.id, age: v.crop.age, withered: v.crop.withered ? 1 : 0 } : null }]),
       gone: World.objs.map((o, i) => o.gone ? [i, Math.round(o.rg)] : null).filter(Boolean),
-      drops: drops.map(d => ({ id: d.id, n: d.n, q: d.q, x: Math.round(d.x), y: Math.round(d.y) })) })); } catch (e) {}
+      drops: drops.map(d => ({ id: d.id, n: d.n, q: d.q, x: Math.round(d.x), y: Math.round(d.y) })) }));
+  } catch (e) {}
 }
-function loadGame() {
+function applySave(d) {   // d = parsed save data; missing/invalid fields keep their fresh-world defaults
   try {
-    const raw = localStorage.getItem(SAVE_KEY); if (!raw) return;
-    const d = JSON.parse(raw);
+    if (d.char) { character.name = String(d.char.name || 'Farmer').slice(0, 20); if (d.char.look) for (const k of Object.keys(LOOK_LEN)) { const n = d.char.look[k]; if (Number.isInteger(n) && n >= 0 && n < LOOK_LEN[k]) character.look[k] = n; } }
+    playSeconds = Number.isFinite(d.play) ? Math.max(0, d.play) : 0;
     if (Array.isArray(d.slots)) for (let i = 0; i < MAXSLOTS; i++) {
       const s = d.slots[i];
       const sid = s && fixId(s.id);
@@ -454,9 +490,10 @@ function loadGame() {
     }
     if (Number.isInteger(d.tier)) tier = Math.max(0, Math.min(3, d.tier));
     if (Number.isInteger(d.active) && d.active >= 0 && d.active < HOTBAR) active = d.active;
-    if (Number.isInteger(d.zoomIdx) && d.zoomIdx >= 0 && d.zoomIdx < ZOOMS.length) zoomIdx = d.zoomIdx;
     const c = d.clock;
     if (c && Number.isInteger(c.year) && c.year >= 0 && Number.isInteger(c.month) && c.month >= 1 && c.month <= 12 && Number.isInteger(c.day) && c.day >= 1 && c.day <= 28 && Number.isFinite(c.min)) Object.assign(clock, { year: c.year, month: c.month, day: c.day, min: Math.max(DAY_START, Math.min(DAY_END, c.min)) });
+    binItems.length = 0;
+    if (Array.isArray(d.bin)) for (const b of d.bin.slice(0, 10)) { const bid = b && fixId(b.id); if (b && ITEMS[bid] && ITEMS[bid].v != null && Number.isInteger(b.n) && b.n >= 1) binItems.push({ id: bid, n: b.n, q: ITEMS[bid].quality ? Math.max(1, Math.min(5, b.q | 0 || 1)) : undefined }); }
     if (Number.isFinite(d.gold)) gold = Math.max(0, Math.floor(d.gold));
     if (Number.isFinite(d.pendingGold)) pendingGold = Math.max(0, Math.floor(d.pendingGold));
     if (d.can && Number.isInteger(d.can.t) && d.can.t >= 0 && d.can.t < CAN_CAP.length) { canTier = d.can.t; canWater = Math.max(0, Math.min(CAN_CAP[canTier], Math.floor(d.can.w) || 0)); }
@@ -477,27 +514,48 @@ function teleport(x, y) {
   if (World.hits(x - 5, y - 6, 10, 6)) { x = World.spawn.x; y = World.spawn.y; }
   player.x = x; player.y = y; snapCam();
 }
-function resetGame() {
-  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; zoomIdx = 1; resetMap(); regrowMul = 1; instaBreak = false; soil.clear(); gold = 0; pendingGold = 0; canTier = 0; canWater = CAN_CAP[0]; binItems.length = 0; binOpen = false; Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
-  teleport(World.spawn.x, World.spawn.y); resize(); saveGame();
+function newWorldState() {   // a completely fresh world (clock, map, farm, inventory, gold)
+  slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; hotTipT = 0; luck = 0.25;
+  resetMap(); regrowMul = 1; instaBreak = false; soil.clear(); gold = 0; pendingGold = 0; canTier = 0; canWater = CAN_CAP[0];
+  binItems.length = 0; binOpen = false; binSel = -1; invOpen = false; paused = false; fadeT = 0; playSeconds = 0;
+  Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
+  player.x = World.spawn.x; player.y = World.spawn.y; player.fx = 0; player.fy = 1; snapCam();
 }
-loadGame(); resize();
+function resetGame() { newWorldState(); saveGame(); }   // dev kit: restart this farm (keeps the character)
+function readSlot(mode, id) { try { const raw = localStorage.getItem(slotKey(mode, id)); if (!raw) return null; const d = JSON.parse(raw); return (d && typeof d === 'object') ? d : { bad: true }; } catch (e) { return { bad: true }; } }
+function enterPlay(mode, id) { currentSave = { mode, id }; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; if (!devMode) debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; }
+function loadSlot(mode, id) { const d = readSlot(mode, id); if (!d || d.bad) return false; newWorldState(); applySave(d); enterPlay(mode, id); return true; }
+function startNewSave(mode, id, name, look) { newWorldState(); character.name = name; Object.assign(character.look, look); enterPlay(mode, id); saveGame(); }
+function exitToMenu() { saveGame(); currentSave = null; paused = false; invOpen = false; binOpen = false; Input.reset(); setScene('home'); }
+function deleteSlot(mode, id) { try { localStorage.removeItem(slotKey(mode, id)); } catch (e) {} delArm = ''; refreshSlots(); }
+function migrateOldSave() {   // a save from v0.2 or earlier becomes Solo slot 1
+  try {
+    const raw = localStorage.getItem(OLD_SAVE_KEY); if (!raw || localStorage.getItem(slotKey('solo', 1))) return;
+    const d = JSON.parse(raw); d.char = { name: 'Farmer', look: { skin: 1, hair: 1, shirt: 0, pants: 0 } }; d.play = 0; d.sv = SAVE_VER; d.mode = 'solo'; d.savedAt = Date.now();
+    localStorage.setItem(slotKey('solo', 1), JSON.stringify(d));
+  } catch (e) {}
+}
+function deleteAllData() {
+  try { const del = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && (k.startsWith('wc_') || k === OLD_SAVE_KEY)) del.push(k); } del.forEach(k => localStorage.removeItem(k)); } catch (e) {}
+  zoomIdx = 1; devMode = true; saveSettings(); resize(); currentSave = null; setScene('home');
+}
+resize();
 
 // ---------- menus ----------
 let resetArm = false;
 function cancelMenus() { dragReturn(); selSlot = -1; hotTipT = 0; resetArm = false; Input.reset(); }
-function pauseGame() { if (!paused) { paused = true; pauseView = 'main'; if (binOpen) cancelBin(); invOpen = false; cancelMenus(); saveGame(); } }
-function toggleInv() { if (paused) return; if (binOpen) cancelBin(); else invOpen = !invOpen; cancelMenus(); }
-function openView(v) { pauseView = v; clScroll = 0; resetArm = false; }
+function pauseGame() { if (scene === 'play' && !paused) { paused = true; pauseView = 'main'; if (binOpen) closeBin(); invOpen = false; cancelMenus(); saveGame(); } }
+function toggleInv() { if (paused) return; if (binOpen) closeBin(); else invOpen = !invOpen; cancelMenus(); }
+function openView(v) { pauseView = v; clScroll = 0; resetArm = false; delArm = ''; }
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
 addEventListener('blur', pauseGame);
 addEventListener('pagehide', saveGame);
-Input.attach(canvas, () => ui, () => paused || invOpen);
-Input.onScroll = dy => { if (paused && (pauseView === 'log' || pauseView === 'dev')) clScroll += dy; };
+Input.attach(canvas, () => ui, () => scene !== 'play' || paused || invOpen);
+Input.onScroll = dy => { if (scene !== 'play' ? scene !== 'title' && scene !== 'home' && scene !== 'create' : (paused && pauseView !== 'main')) clScroll += dy; };
 Input.onWheel = d => { if (!paused && !invOpen) { active = (active + d + HOTBAR) % HOTBAR; hotTipT = 0; } };
 Input.onKey = code => {
-  if (code === 'Backquote' || code === 'F3') debug = !debug;
+  if (scene !== 'play') { menuKey(code); return; }
+  if (code === 'Backquote' || code === 'F3') { if (devMode) debug = !debug; }
   else if (code === 'KeyP') { paused ? (paused = false) : pauseGame(); }
   else if (code === 'Escape') {
     if (paused) { pauseView !== 'main' ? openView('main') : (paused = false); } else if (invOpen) toggleInv(); else pauseGame();
@@ -506,6 +564,7 @@ Input.onKey = code => {
 };
 
 function update(dt) {
+  playSeconds += dt;
   player.update(dt, Input.vector());
   actionCd = Math.max(0, actionCd - dt); swingT = Math.max(0, swingT - dt); toastT = Math.max(0, toastT - dt);
   if (actionCd <= 0 && Input.consumeAction()) doAction();
@@ -569,7 +628,7 @@ function drawClock() {
   txt(`${WEEKDAYS[(clock.day - 1) % 7]} ${clock.day}  ${MONTH_NAMES[clock.month - 1]}`, x + 10 * dpr, y + 37 * dpr, 12 * dpr, '#fff');
   txt(`${SEASONS[seasonIdx()]}, Year ${clock.year}`, x + 10 * dpr, y + 52 * dpr, 11 * dpr, SEASON_COLORS[seasonIdx()]);
   const gy = y + h + 6 * dpr; ctx.fillStyle = 'rgba(14,24,38,.82)'; ctx.fillRect(x, gy, w, 26 * dpr); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.strokeRect(x, gy, w, 26 * dpr);
-  drawStar(x + 14 * dpr, gy + 13 * dpr, 7 * dpr, '#ffd75e'); txt(`${gold}${CURRENCY}${pendingGold ? `   (+${pendingGold} tomorrow)` : ''}`, x + 28 * dpr, gy + 13 * dpr, 12 * dpr, '#ffd75e', 'left', true);
+  drawStar(x + 14 * dpr, gy + 13 * dpr, 7 * dpr, '#ffd75e'); txt(`${gold}${CURRENCY}${binTotal() + pendingGold ? `   (+${binTotal() + pendingGold} tomorrow)` : ''}`, x + 28 * dpr, gy + 13 * dpr, 12 * dpr, '#ffd75e', 'left', true);
 }
 
 // ---------- tools, resources, ground items ----------
@@ -657,22 +716,24 @@ function growFarm() {   // runs each new morning: wither out-of-season crops, gr
     s.water = false;
   }
 }
-function payShipping() { if (pendingGold > 0) { gold += pendingGold; toast(`Shipping bin: +${pendingGold}${CURRENCY}`); pendingGold = 0; } }
+function payShipping() { const total = binTotal() + pendingGold; if (total > 0) { gold += total; toast(`Shipping bin: +${total}${CURRENCY}`); } binItems.length = 0; pendingGold = 0; binSel = -1; }   // the bin sells when the day changes
 function soilInfo() {
   const p = facePoint(16), s = soilAt(p.tx, p.ty), c = s && s.crop;
   return `(${p.tx},${p.ty}) ` + (!s ? 'untilled' : `tilled${s.water ? ' wet' : ''} fert${s.fert}` + (c ? ` ${CROPS[c.id].name} ${c.age}/${CROPS[c.id].days}${c.withered ? ' WITHERED' : ''}` : ` revert ${s.rev}d`));
 }
 // ---- shipping bin ----
 function openBin() { cancelMenus(); invOpen = true; binOpen = true; }
-function cancelBin() {
-  dragReturn();
-  for (const b of binItems) { const left = addItem(b.id, b.n, b.q); if (left > 0) drops.push({ k: 'drop', id: b.id, q: b.q, n: left, x: player.x, y: player.y, age: 0, sy: 0 }); }
-  binItems.length = 0; binOpen = false; invOpen = false;
-}
-function confirmBin() {
-  let total = 0; for (const b of binItems) total += stackValue(b);
-  pendingGold += total; binItems.length = 0; binOpen = false; invOpen = false; cancelMenus();
-  toast(total > 0 ? `Shipped! +${total}${CURRENCY} arrives tomorrow morning.` : 'Nothing shipped.');
+function closeBin() { dragReturn(); binOpen = false; invOpen = false; binSel = -1; }   // items stay in the bin until the day ends
+function binTotal() { let t = 0; for (const b of binItems) t += stackValue(b); return t; }
+function binAdd(h) { const ex = binItems.find(b => b.id === h.id && b.q === h.q); if (ex) ex.n += h.n; else binItems.push({ id: h.id, n: h.n, q: h.q }); }
+function binCellAt(x, y) { const r = binHit.find(c => x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h); return r ? r.idx : -1; }
+function placeFromBin(i) {   // a stack dragged out of the bin: only into an empty slot or onto the same item
+  const h = drag.held; if (i < 0) { dragReturn(); return; }
+  const t = slots[i], max = ITEMS[h.id].max;
+  if (!t) slots[i] = ITEMS[h.id].quality ? { id: h.id, n: h.n, q: h.q } : { id: h.id, n: h.n };
+  else if (t.id === h.id && t.q === h.q && max > 1) { const m = Math.min(max - t.n, h.n); t.n += m; if (h.n - m > 0) { drag.held = { id: h.id, n: h.n - m, q: h.q }; dragReturn(); return; } }
+  else { dragReturn(); return; }
+  drag.held = null; drag.mode = ''; drag.down = false;
 }
 function shipHeld() {
   const h = drag.held, same = b => b.id === h.id && (b.q | 0) === (h.q | 0), ex = binItems.find(same);
@@ -689,18 +750,13 @@ function returnBinItem(i) {
 function drawBin(bx, by0, bw, bh, size, gap, pad, hdr) {
   binRect = { x: bx, y: by0, w: bw, h: bh }; binHit = [];
   panel(bx, by0, bw, bh);
-  txt('Shipping Bin  (drag items here)', bx + pad, by0 + hdr / 2 + 2 * dpr, 13 * dpr, '#fff', 'left', true);
+  txt('Shipping Bin  (sold when the day ends)', bx + pad, by0 + hdr / 2 + 2 * dpr, 13 * dpr, '#fff', 'left', true);
   for (let i = 0; i < 10; i++) {
     const x = bx + pad + i * (size + gap), y = by0 + hdr, b = binItems[i] || null;
-    drawSlot(-1, x, y, size, { item: b });
+    drawSlot(-1, x, y, size, { item: b, sel: !!b && i === binSel });
     if (b) binHit.push({ x, y, w: size, h: size, idx: i });
   }
-  let total = 0; for (const b of binItems) total += stackValue(b);
-  const ry = by0 + hdr + size + gap + 8 * dpr, bwid = 104 * dpr, bhh = 30 * dpr;
-  txt(`Total: ${total}${CURRENCY}   (paid tomorrow morning)`, bx + pad, ry + 7 * dpr, 11 * dpr, '#9be89b', 'left', true);
-  btn(bx + bw - pad - bwid, ry + 18 * dpr, bwid, bhh, 'Confirm sale', confirmBin, { fs: 12 * dpr, bg: total > 0 ? 'rgba(40,110,60,.95)' : 'rgba(60,70,80,.9)' });
-  btn(bx + bw - pad - 2 * bwid - gap, ry + 18 * dpr, bwid, bhh, 'Cancel', toggleInv, { fs: 12 * dpr });
-  if (binItems.length) txt('Tap an item to take it back', bx + pad, ry + 18 * dpr + bhh / 2, 10 * dpr, 'rgba(255,255,255,.55)');
+  txt(`Total: ${binTotal()}${CURRENCY}   |   take items back out any time today`, bx + pad, by0 + hdr + size + gap + 14 * dpr, 11 * dpr, '#9be89b', 'left', true);
 }
 function doAction() {   // use the held hotbar item on the tile in front
   const it = slots[active], a = resolveAction(it);
@@ -897,7 +953,7 @@ const by = (hy, size, f) => hy + size * f;
 function drawHUD() {
   const W = canvas.width, H = canvas.height, s = 44 * dpr, y = safe.t + 28 * dpr;
   const xD = W - safe.r - s - 12 * dpr, xP = xD - s - 8 * dpr;
-  btn(xD, y, s, s, 'DBG', () => { debug = !debug; }, { bg: debug ? 'rgba(77,255,136,.55)' : 'rgba(0,0,0,.4)', fs: 12 * dpr });
+  if (devMode) btn(xD, y, s, s, 'DBG', () => { debug = !debug; }, { bg: debug ? 'rgba(77,255,136,.55)' : 'rgba(0,0,0,.4)', fs: 12 * dpr });
   btn(xP, y, s, s, '', pauseGame, { bg: 'rgba(0,0,0,.4)' });
   ctx.fillStyle = '#fff'; ctx.fillRect(xP + s * 0.32, y + s * 0.27, s * 0.12, s * 0.46); ctx.fillRect(xP + s * 0.56, y + s * 0.27, s * 0.12, s * 0.46);
 
@@ -941,7 +997,7 @@ function drawInventory() {
   dim();
   const { size, gap } = slotMetrics(), rows = unlocked() / 10, pad = 12 * dpr, hdr = 36 * dpr, ftr = 66 * dpr;
   const pw = 10 * size + 9 * gap + 2 * pad, ph = hdr + rows * (size + gap) - gap + ftr + pad;
-  const binH = hdr + size + gap + 66 * dpr, blockH = ph + (binOpen ? binH + 8 * dpr : 0);
+  const binH = hdr + size + gap + 26 * dpr, blockH = ph + (binOpen ? binH + 8 * dpr : 0);
   const top = Math.max(safe.t + 8 * dpr, (canvas.height - blockH) / 2), px = (canvas.width - pw) / 2, py = top + (binOpen ? binH + 8 * dpr : 0);
   if (binOpen) drawBin(px, top, pw, binH, size, gap, pad, hdr);
   invLayout = { px, py, pad, hdr, size, gap, rows };
@@ -949,9 +1005,9 @@ function drawInventory() {
   txt(`Backpack  ${unlocked()}/${MAXSLOTS} slots`, px + pad, py + hdr / 2 + 2 * dpr, 14 * dpr, '#fff', 'left', true);
   btn(px + pw - pad - 32 * dpr, py + 4 * dpr, 32 * dpr, 30 * dpr, 'X', toggleInv);
   for (let i = 0; i < unlocked(); i++) { const r = slotRect(i); drawSlot(i, r.x, r.y, size, { sel: i === selSlot, num: i < HOTBAR ? (i + 1) % 10 : null }); }
-  const fy = py + hdr + rows * (size + gap) - gap + 10 * dpr, it = slots[selSlot];
+  const fy = py + hdr + rows * (size + gap) - gap + 10 * dpr, it = slots[selSlot] || (binOpen ? binItems[binSel] : null);
   if (it && !drag.held) tipLines(it).forEach((l, i) => txt(l.t, px + pad, fy + (i + 0.5) * 15 * dpr, 11 * dpr, l.c, 'left', l.b));
-  else txt(binOpen ? 'Drag items up into the bin to ship them' : 'Tap: select  |  Drag: move  |  Hold stack: split', px + pad, fy + 8 * dpr, 11 * dpr, '#cfd8e3');
+  else txt(binOpen ? 'Drag items up into the bin, or back down' : 'Tap: info  |  Drag: move  |  Hold: split a stack', px + pad, fy + 8 * dpr, 11 * dpr, '#cfd8e3');
   if (drag.held) {   // carried item follows the pointer; target slot highlighted
     const ti = slotAt(drag.x, drag.y);
     if (ti >= 0) { const r = slotRect(ti); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#ffd75e'; ctx.strokeRect(r.x, r.y, r.s, r.s); }
@@ -982,35 +1038,43 @@ function changelogContent(x, y, w, draw) {
   return cy - y;
 }
 
+function drawSubScreen(view, back) {   // scrollable panels shared by the pause menu and the Home screen
+  const W = canvas.width, H = canvas.height, m = 12 * dpr, availW = W - safe.l - safe.r - 2 * m;
+  const pw = Math.min(availW, 460 * dpr), ph = Math.min(H - safe.t - safe.b - 2 * m, 560 * dpr), px = (W - pw) / 2, py = (H - ph) / 2;
+  panel(px, py, pw, ph);
+  txt({ log: 'CHANGELOG', dev: 'DEV KIT', settings: 'SETTINGS' }[view], px + 14 * dpr, py + 26 * dpr, 16 * dpr, '#fff', 'left', true);
+  btn(px + pw - 84 * dpr - 12 * dpr, py + 8 * dpr, 84 * dpr, 36 * dpr, 'Back', back);
+  const vx = px + 14 * dpr, vy = py + 56 * dpr, cw = pw - 28 * dpr, chh = ph - 56 * dpr - 12 * dpr;
+  if (view === 'log') {
+    const total = changelogContent(0, 0, cw, false), maxS = Math.max(0, total - chh);
+    clScroll = Math.min(0, Math.max(-maxS, clScroll));
+    ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
+    changelogContent(vx, vy + clScroll, cw, true); ctx.restore();
+    if (maxS > 0) txt('drag or scroll for more', px + pw / 2, py + ph - 8 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
+  } else if (view === 'settings') drawSettings(vx, vy, cw);
+  else drawDev(vx, vy, cw, chh);
+}
+function drawSettings(vx, vy, cw) {
+  const bh = 42 * dpr, g = 10 * dpr; let y = vy;
+  btn(vx, y, bh, bh, '-', () => setZoom(-1)); btn(vx + cw - bh, y, bh, bh, '+', () => setZoom(1));
+  txt(`Zoom ${zoomIdx + 1}/${ZOOMS.length}`, vx + cw / 2, y + bh / 2, 14 * dpr, '#fff', 'center', true); y += bh + g + 6 * dpr;
+  btn(vx, y, cw, bh, `Developer mode: ${devMode ? 'ON' : 'OFF'}`, () => { devMode = !devMode; if (!devMode) debug = false; saveSettings(); }, { bg: devMode ? 'rgba(40,110,60,.95)' : undefined }); y += bh + 6 * dpr;
+  txt('Shows the Dev Kit and the DBG button in the game.', vx, y + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.55)'); y += 30 * dpr;
+  btn(vx, y, cw, bh, delArm === 'all' ? 'Tap again to delete ALL data' : 'Delete all data', () => { if (delArm === 'all') deleteAllData(); else delArm = 'all'; }, { bg: delArm === 'all' ? 'rgba(150,40,40,.95)' : undefined }); y += bh + 6 * dpr;
+  txt('Removes every save and setting on this device.', vx, y + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.55)');
+}
 function drawPause() {
   dim();
+  if (pauseView !== 'main') { drawSubScreen(pauseView, () => openView('main')); return; }
   const W = canvas.width, H = canvas.height, m = 12 * dpr, availW = W - safe.l - safe.r - 2 * m;
-  if (pauseView !== 'main') {   // scrollable sub-screens: changelog and dev kit
-    const pw = Math.min(availW, 460 * dpr), ph = Math.min(H - safe.t - safe.b - 2 * m, 560 * dpr), px = (W - pw) / 2, py = (H - ph) / 2;
-    panel(px, py, pw, ph);
-    txt(pauseView === 'log' ? 'CHANGELOG' : 'DEV KIT', px + 14 * dpr, py + 26 * dpr, 16 * dpr, '#fff', 'left', true);
-    btn(px + pw - 84 * dpr - 12 * dpr, py + 8 * dpr, 84 * dpr, 36 * dpr, 'Back', () => openView('main'));
-    const vx = px + 14 * dpr, vy = py + 56 * dpr, cw = pw - 28 * dpr, chh = ph - 56 * dpr - 12 * dpr;
-    if (pauseView === 'log') {
-      const total = changelogContent(0, 0, cw, false), maxS = Math.max(0, total - chh);
-      clScroll = Math.min(0, Math.max(-maxS, clScroll));
-      ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
-      changelogContent(vx, vy + clScroll, cw, true); ctx.restore();
-      if (maxS > 0) txt('drag or scroll for more', px + pw / 2, py + ph - 8 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
-      return;
-    }
-    drawDev(vx, vy, cw, chh); return;
-  }
-  const pw = Math.min(availW, 360 * dpr), bh = 40 * dpr, g = 10 * dpr, ph = 50 * dpr + 5 * (bh + g) + 30 * dpr;
-  const px = (W - pw) / 2, py = (H - ph) / 2; let y = py + 50 * dpr;
+  const items = [['Resume', () => { paused = false; }, 'rgba(40,110,60,.95)'], ['Settings', () => openView('settings')], ['Changelog', () => openView('log')]];
+  if (devMode) items.push(['Dev Kit', () => openView('dev'), 'rgba(60,90,60,.9)']);
+  items.push(['Sleep until morning (temp)', sleepUntilMorning, 'rgba(50,60,120,.95)'], ['Save and exit to menu', exitToMenu, 'rgba(110,50,50,.95)']);
+  const pw = Math.min(availW, 360 * dpr), bh = 36 * dpr, g = 8 * dpr, ph = 50 * dpr + items.length * (bh + g) + 26 * dpr;
+  const px = (W - pw) / 2, py = Math.max(safe.t + 4 * dpr, (H - ph) / 2); let y = py + 46 * dpr;
   panel(px, py, pw, ph);
-  txt('PAUSED', W / 2, py + 28 * dpr, 20 * dpr, '#fff', 'center', true);
-  btn(px + g, y, pw - 2 * g, bh, 'Resume', () => { paused = false; }, { bg: 'rgba(40,110,60,.95)' }); y += bh + g;
-  btn(px + g, y, bh, bh, '-', () => setZoom(-1)); btn(px + pw - g - bh, y, bh, bh, '+', () => setZoom(1));
-  txt(`Zoom ${zoomIdx + 1}/${ZOOMS.length}`, W / 2, y + bh / 2, 14 * dpr, '#fff', 'center', true); y += bh + g;
-  btn(px + g, y, pw - 2 * g, bh, 'Changelog', () => openView('log')); y += bh + g;
-  btn(px + g, y, pw - 2 * g, bh, 'Dev Kit', () => openView('dev'), { bg: 'rgba(60,90,60,.9)' }); y += bh + g;
-  btn(px + g, y, pw - 2 * g, bh, 'Sleep until morning (temp)', sleepUntilMorning, { bg: 'rgba(50,60,120,.95)' }); y += bh + g;
+  txt('PAUSED', W / 2, py + 26 * dpr, 20 * dpr, '#fff', 'center', true);
+  for (const [l, f, bg] of items) { btn(px + g, y, pw - 2 * g, bh, l, f, { bg }); y += bh + g; }
   txt(`${GAME} v${VERSION}`, W / 2, y + 8 * dpr, 11 * dpr, 'rgba(255,255,255,.6)', 'center');
 }
 
@@ -1045,10 +1109,150 @@ function drawDev(vx, vy, cw, chh) {
   B(vx, half, 'Add 100 gold', () => { gold += 100; }); B(vx + half + g, half, 'Clear farmland', () => { soil.clear(); }); cy += bh + g;
   txt('Teleport', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
   B(vx, third, 'Spawn', () => teleport(World.spawn.x, World.spawn.y)); B(vx + third + g, third, 'Farm', () => teleport((World.FARM.x + World.FARM.w / 2) * TILE, (World.FARM.y + World.FARM.h / 2) * TILE)); B(vx + 2 * (third + g), third, 'Town', () => teleport((World.TOWN.x + World.TOWN.w / 2) * TILE, (World.TOWN.y + 1.5) * TILE)); cy += bh + g;
-  B(vx, cw, resetArm ? 'Tap again to confirm reset' : 'Reset game (deletes save)', () => { if (resetArm) { resetGame(); resetArm = false; } else resetArm = true; }, { bg: resetArm ? 'rgba(150,40,40,.95)' : undefined }); cy += bh + g;
-  txt(`Save key: ${SAVE_KEY}`, vx, cy + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.45)');
+  B(vx, cw, resetArm ? 'Tap again to confirm reset' : 'Reset this save', () => { if (resetArm) { resetGame(); resetArm = false; } else resetArm = true; }, { bg: resetArm ? 'rgba(150,40,40,.95)' : undefined }); cy += bh + g;
+  txt(`Save: ${currentSave ? slotKey(currentSave.mode, currentSave.id) : '-'}`, vx, cy + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.45)');
   ctx.restore();
   if (total > chh) txt('drag or scroll for more', vx + cw / 2, vy + chh + 4 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
+}
+
+// ---------- menus: title, home, save slots, character creator ----------
+const IMG = {};
+function loadImg(k, src) { if (typeof Image === 'undefined') return; const im = new Image(); IMG[k] = { im, ok: false }; im.onload = () => { IMG[k].ok = im.naturalWidth > 0; }; im.src = src; }
+loadImg('title', 'assets/ui/title.png'); loadImg('logo', 'assets/ui/logo.png');   // placeholder art; swap the files for the real thing
+const nameInput = document.createElement('input');   // a real text box so phones show their keyboard
+nameInput.type = 'text'; nameInput.maxLength = 20; nameInput.placeholder = 'Character name'; nameInput.autocomplete = 'off'; nameInput.spellcheck = false;
+Object.assign(nameInput.style, { position: 'fixed', display: 'none', zIndex: '5', font: 'bold 18px monospace', padding: '0 10px', border: '2px solid rgba(255,255,255,.6)', background: 'rgba(14,24,38,.95)', color: '#fff', boxSizing: 'border-box', outline: 'none', borderRadius: '0' });
+document.body.appendChild(nameInput);
+const slotCache = { solo: [], multi: [] }; let latestSave = null, draft = { skin: 1, hair: 1, shirt: 0, pants: 0 };
+const previewPlayer = new Player(0, 0);
+function refreshSlots() {
+  latestSave = null;
+  for (const mode of ['solo', 'multi']) {
+    slotCache[mode] = [];
+    for (let i = 1; i <= SLOTS_PER_MODE; i++) { const d = readSlot(mode, i); slotCache[mode].push(d); if (d && !d.bad && (!latestSave || (d.savedAt || 0) > latestSave.at)) latestSave = { mode, id: i, at: d.savedAt || 0 }; }
+  }
+}
+function setScene(sc) { scene = sc; clScroll = 0; delArm = ''; if (sc === 'home' || sc === 'solo' || sc === 'multi') refreshSlots(); Input.reset(); }
+function menuKey(code) {
+  if (scene === 'title' && (code === 'Enter' || code === 'Space')) setScene('home');
+  else if (code === 'Escape') { if (scene === 'create') setScene(pendingSlot.mode); else if (scene !== 'title' && scene !== 'home') setScene('home'); }
+}
+function continueGame() { if (latestSave) loadSlot(latestSave.mode, latestSave.id); }
+function openSlot(mode, id) {
+  const d = slotCache[mode][id - 1];
+  if (!d) { pendingSlot = { mode, id }; draft = { skin: 1, hair: 1, shirt: 0, pants: 0 }; nameInput.value = ''; setScene('create'); }
+  else if (!d.bad) loadSlot(mode, id);
+}
+function confirmCreate() {
+  const name = nameInput.value.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Farmer';
+  nameInput.blur(); startNewSave(pendingSlot.mode, pendingSlot.id, name, { ...draft });
+}
+function slotInfo(d) {
+  const c = d.clock || {}, mo = c.month || 12, mins = Math.floor((d.play || 0) / 60);
+  return { name: (d.char && d.char.name) || 'Farmer', date: `${SEASONS[Math.floor((mo - 1) / 3)]}, Year ${c.year || 0}  -  ${MONTH_NAMES[mo - 1]}, Day ${c.day || 26}`, time: `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`, gold: Math.floor(d.gold || 0) };
+}
+function drawBackdrop(time) {
+  const W = canvas.width, H = canvas.height, t = IMG.title;
+  if (t && t.ok) {
+    const iw = t.im.naturalWidth, ih = t.im.naturalHeight, k = Math.max(W / iw, H / ih) * (1.04 + 0.02 * Math.sin(time * 0.25)), dw = iw * k, dh = ih * k;
+    ctx.imageSmoothingEnabled = false; ctx.drawImage(t.im, (W - dw) / 2, (H - dh) / 2, dw, dh); return;
+  }
+  const g = ctx.createLinearGradient(0, 0, 0, H);   // code fallback if the title image is missing: sunset bay
+  g.addColorStop(0, '#2b3a6b'); g.addColorStop(0.55, '#f0a060'); g.addColorStop(0.56, '#25608a'); g.addColorStop(1, '#10304a');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#ffe9a0'; ctx.beginPath(); ctx.arc(W * 0.68, H * 0.52, Math.min(W, H) * 0.09, 0, 7); ctx.fill();
+  ctx.fillStyle = '#173a2e'; ctx.fillRect(W * 0.05, H * 0.5, W * 0.4, H * 0.06); ctx.fillRect(W * 0.1, H * 0.46, W * 0.25, H * 0.05); ctx.fillRect(W * 0.16, H * 0.43, W * 0.1, H * 0.04);
+}
+function drawLogo(cy, k = 1) {
+  const W = canvas.width, L = IMG.logo;
+  if (L && L.ok) { const f = Math.min(W * 0.8, 520 * dpr) * k / L.im.naturalWidth, w = L.im.naturalWidth * f, h = L.im.naturalHeight * f; ctx.imageSmoothingEnabled = false; ctx.drawImage(L.im, (W - w) / 2, cy - h / 2, w, h); return; }
+  const sz = Math.min(W * 0.12, 44 * dpr) * k;
+  for (const [t, dy] of [['WINDHAVEN', -0.55], ['COVE', 0.6]]) { txt(t, W / 2 + 3 * dpr, cy + dy * sz + 3 * dpr, sz, 'rgba(0,0,0,.6)', 'center', true); txt(t, W / 2, cy + dy * sz, sz, '#fff3c4', 'center', true); }
+}
+function drawTitle(time) {
+  const W = canvas.width, H = canvas.height;
+  drawLogo(H * 0.32);
+  if (Math.sin(time * 3) > -0.3) txt('Tap to start', W / 2, H * 0.78, 17 * dpr, '#fff', 'center', true);
+  txt(`${GAME} v${VERSION}`, W / 2, H - safe.b - 16 * dpr, 11 * dpr, 'rgba(255,255,255,.7)', 'center');
+  ui.push({ x: 0, y: 0, w: W, h: H, fn: () => setScene('home') });
+}
+function drawHome() {
+  const W = canvas.width, H = canvas.height, short = H < 520 * dpr; ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(0, 0, W, H);
+  drawLogo(Math.max(safe.t + 60 * dpr, H * 0.2), short ? 0.55 : 0.8);
+  const bw = Math.min(320 * dpr, W - 48 * dpr), bh = (short ? 38 : 48) * dpr, g = (short ? 8 : 12) * dpr, x = (W - bw) / 2;
+  const items = []; if (latestSave) items.push(['Continue', continueGame, 'rgba(40,110,60,.95)']);
+  items.push(['Single Player', () => setScene('solo')], ['Multiplayer', () => setScene('multi')], ['Settings', () => setScene('settings')]);
+  let y = Math.min(Math.max(H * 0.42, safe.t + 130 * dpr), H - safe.b - 56 * dpr - items.length * (bh + g));
+  for (const [l, f, bg] of items) { btn(x, y, bw, bh, l, f, { bg, fs: 16 * dpr }); y += bh + g; }
+  btn(W - safe.r - 12 * dpr - 108 * dpr, H - safe.b - 12 * dpr - 34 * dpr, 108 * dpr, 34 * dpr, 'Changelog', () => setScene('changelog'), { fs: 12 * dpr });
+  txt(`${GAME} v${VERSION}`, safe.l + 12 * dpr, H - safe.b - 28 * dpr, 11 * dpr, 'rgba(255,255,255,.7)');
+}
+function drawSlotList(mode) {
+  dim();
+  const W = canvas.width, H = canvas.height, pw = Math.min(W - safe.l - safe.r - 24 * dpr, 480 * dpr), px = (W - pw) / 2, top = safe.t + 16 * dpr;
+  btn(px, top, 84 * dpr, 36 * dpr, 'Back', () => setScene('home'));
+  txt(mode === 'solo' ? 'Single Player' : 'Multiplayer - host a world', px + 96 * dpr, top + 18 * dpr, 16 * dpr, '#fff', 'left', true);
+  const vy = top + 52 * dpr, extra = mode === 'multi' ? 52 * dpr : 0, vh = H - safe.b - 12 * dpr - vy - extra;
+  const ch = 76 * dpr, g = 8 * dpr, total = SLOTS_PER_MODE * (ch + g);
+  clScroll = Math.min(0, Math.max(-Math.max(0, total - vh), clScroll));
+  ctx.save(); ctx.beginPath(); ctx.rect(px - 2 * dpr, vy, pw + 4 * dpr, vh); ctx.clip();
+  for (let i = 0; i < SLOTS_PER_MODE; i++) {
+    const y = vy + clScroll + i * (ch + g), d = slotCache[mode][i], vis = y + ch / 2 > vy && y + ch / 2 < vy + vh, dk = mode + i;
+    ctx.fillStyle = 'rgba(14,24,38,.92)'; ctx.fillRect(px, y, pw, ch); ctx.lineWidth = 2 * dpr; ctx.strokeStyle = d && !d.bad ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.25)'; ctx.strokeRect(px, y, pw, ch);
+    txt(`Slot ${i + 1}`, px + 10 * dpr, y + 12 * dpr, 10 * dpr, 'rgba(255,255,255,.5)');
+    if (!d) txt('Empty - tap to start a new farm', px + 10 * dpr, y + ch / 2 + 8 * dpr, 14 * dpr, '#9be89b', 'left', true);
+    else if (d.bad) txt('Damaged save', px + 10 * dpr, y + ch / 2 + 8 * dpr, 14 * dpr, '#ff8a80', 'left', true);
+    else { const f = slotInfo(d); txt(f.name, px + 10 * dpr, y + 30 * dpr, 16 * dpr, '#ffd75e', 'left', true); txt(f.date, px + 10 * dpr, y + 48 * dpr, 11 * dpr, '#fff'); txt(`Play time ${f.time}     Gold ${f.gold}${CURRENCY}`, px + 10 * dpr, y + 64 * dpr, 11 * dpr, '#cfd8e3'); }
+    if (d) {
+      btn(px + pw - 92 * dpr, y + 8 * dpr, 84 * dpr, 28 * dpr, delArm === dk ? 'Sure?' : 'Delete', () => { if (delArm === dk) deleteSlot(mode, i + 1); else delArm = dk; }, { tap: true, fs: 11 * dpr, bg: delArm === dk ? 'rgba(150,40,40,.95)' : undefined });
+      if (!vis) ui.pop();
+    }
+    if (!d || !d.bad) { ui.push({ x: px, y, w: pw, h: ch, tap: true, fn: () => openSlot(mode, i + 1) }); if (!vis) ui.pop(); }
+  }
+  ctx.restore();
+  if (mode === 'multi') { const jy = H - safe.b - 12 * dpr - 40 * dpr; ctx.fillStyle = 'rgba(60,70,80,.75)'; ctx.fillRect(px, jy, pw, 40 * dpr); txt("Join a friend's world  -  coming soon", W / 2, jy + 20 * dpr, 13 * dpr, 'rgba(255,255,255,.5)', 'center', true); }
+}
+function drawCreate() {
+  dim();
+  const W = canvas.width, H = canvas.height, land = W / H > 1.25, pw = Math.min(W - safe.l - safe.r - 24 * dpr, land ? 720 * dpr : 440 * dpr), px = (W - pw) / 2, top = safe.t + 12 * dpr;
+  panel(px, top, pw, H - safe.b - 12 * dpr - top);
+  txt('New character', px + 14 * dpr, top + 22 * dpr, 17 * dpr, '#fff', 'left', true);
+  const colL = px + 14 * dpr, leftW = land ? pw * 0.36 : pw - 28 * dpr, rightX = land ? px + pw * 0.36 + 28 * dpr : colL, rightW = land ? pw - pw * 0.36 - 42 * dpr : pw - 28 * dpr;
+  const prevH = (land ? 130 : 140) * dpr, py0 = top + 40 * dpr;
+  ctx.fillStyle = 'rgba(40,70,100,.55)'; ctx.fillRect(colL, py0, leftW, prevH);
+  Object.assign(character.look, draft);   // live preview uses the draft look
+  const sc = Math.max(3, Math.floor((prevH - 16 * dpr) / 22));
+  ctx.setTransform(sc, 0, 0, sc, Math.round(colL + leftW / 2), Math.round(py0 + prevH - 10 * dpr));
+  Object.assign(previewPlayer, { x: 0, y: 0, fx: 0, fy: 1, moving: false }); previewPlayer.draw(ctx);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const ny = py0 + prevH + 24 * dpr, nh = 38 * dpr;
+  txt('Name', colL, ny - 10 * dpr, 12 * dpr, '#cfd8e3', 'left', true);
+  const st = nameInput.style; st.display = 'block'; st.left = (colL / dpr) + 'px'; st.top = (ny / dpr) + 'px'; st.width = (leftW / dpr) + 'px'; st.height = (nh / dpr) + 'px';
+  let ry = land ? top + 40 * dpr : ny + nh + 14 * dpr;
+  for (const [label, cols, key] of [['Skin tone', SKIN_TONES, 'skin'], ['Hair colour', HAIR_COLORS, 'hair'], ['Shirt colour', SHIRT_COLORS, 'shirt'], ['Trousers colour', PANTS_COLORS, 'pants']]) {
+    txt(label, rightX, ry + 6 * dpr, 12 * dpr, '#cfd8e3', 'left', true);
+    const n = cols.length, sw = Math.min(34 * dpr, (rightW - (n - 1) * 6 * dpr) / n);
+    for (let i = 0; i < n; i++) {
+      const x = rightX + i * (sw + 6 * dpr), y = ry + 16 * dpr, sel = draft[key] === i;
+      ctx.fillStyle = cols[i]; ctx.fillRect(x, y, sw, sw); ctx.lineWidth = (sel ? 3 : 1) * dpr; ctx.strokeStyle = sel ? '#fff' : 'rgba(255,255,255,.4)'; ctx.strokeRect(x, y, sw, sw);
+      ui.push({ x, y, w: sw, h: sw, fn: () => { draft[key] = i; } });
+    }
+    ry += 16 * dpr + sw + 14 * dpr;
+  }
+  const bw = (pw - 28 * dpr - 8 * dpr) / 2, by1 = H - safe.b - 12 * dpr - 14 * dpr - 42 * dpr;
+  btn(px + 14 * dpr, by1, bw, 42 * dpr, 'Back', () => { nameInput.blur(); setScene(pendingSlot.mode); });
+  btn(px + 14 * dpr + bw + 8 * dpr, by1, bw, 42 * dpr, 'Start', confirmCreate, { bg: 'rgba(40,110,60,.95)', fs: 16 * dpr });
+}
+function renderMenu(time) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ui = []; ctx.imageSmoothingEnabled = false;
+  drawBackdrop(time);
+  if (scene === 'title') drawTitle(time);
+  else if (scene === 'home') drawHome();
+  else if (scene === 'solo' || scene === 'multi') drawSlotList(scene);
+  else if (scene === 'create') drawCreate();
+  else { dim(); drawSubScreen(scene === 'settings' ? 'settings' : 'log', () => setScene('home')); }
+  if (scene !== 'create') nameInput.style.display = 'none';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 }
 
 // ---------- render ----------
@@ -1061,6 +1265,7 @@ function drawHeld() {   // selected hotbar item shown in the player's hands (1 i
 }
 
 function render(time) {
+  if (scene !== 'play') { renderMenu(time); return; }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#10304a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingEnabled = false;
@@ -1096,12 +1301,12 @@ function render(time) {
 const STEP = 1 / 60; let last = performance.now(), acc = 0, saveT = 0;
 function frame(now) {
   const dtr = Math.min(0.25, (now - last) / 1000); last = now; acc += dtr;
-  if (paused || invOpen) acc = 0;
+  if (scene !== 'play' || paused || invOpen) acc = 0;
   while (acc >= STEP) { update(STEP); acc -= STEP; }
-  tickDrag(); hotTipT = Math.max(0, hotTipT - dtr); fadeT = Math.max(0, fadeT - dtr);
-  if (!paused) { saveT += dtr; if (saveT >= 3) { saveT = 0; saveGame(); } }
+  if (scene === 'play') { tickDrag(); hotTipT = Math.max(0, hotTipT - dtr); fadeT = Math.max(0, fadeT - dtr); if (!paused) { saveT += dtr; if (saveT >= 3) { saveT = 0; saveGame(); } } }
   render(now / 1000);
   frames++; if (now - fpsT >= 1000) { fps = frames; frames = 0; fpsT = now; }
   requestAnimationFrame(frame);
 }
+loadSettings(); migrateOldSave(); resize();
 requestAnimationFrame(frame);

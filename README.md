@@ -7,6 +7,7 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 
 ## Controls
 - Touch: drag anywhere to move (floating joystick, 8 directions); tap hotbar slots; bag button opens the inventory
+- Mouse: no walking; click (or hold) = USE on the tile you are facing; WASD / arrows to move
 - Keyboard/mouse: WASD / arrows move, 1-0 or mouse wheel for the hotbar, I inventory, P or Esc pause
 - Farming: hoe, seeds, watering can, fertiliser and the shipping bin all work with USE on the tile you face
 - Use: USE button, Space/E/Enter or click; hold to repeat
@@ -14,9 +15,16 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 - Debug overlay: DBG button or ` / F3. Dev Kit: pause menu
 
 ## Files
-`index.html`, `game.js`, `style.css`, `manifest.json`, `README.md`, `assets/`
+`index.html`, `game.js`, `style.css`, `manifest.json`, `README.md`, `assets/` (icons, and `assets/ui/title.png` + `logo.png`, placeholder title art: replace the files to change the art)
 
 ## Changelog
+### v0.3 - Main menu and save slots
+- Title screen and Home screen (Continue, Single Player, Multiplayer, Settings, Changelog)
+- 5 solo and 5 multiplayer save slots, each an independent farm; every world has its own character (name, skin, hair, shirt, trousers)
+- Settings: zoom, Developer mode, delete all data; pause menu: Settings, Changelog, Save and exit to menu
+- Shipping bin: no confirm button, items stay until the day ends and can be dragged back out
+- Inventory: tap shows info, hold splits, drag moves; PC mouse no longer walks (click = USE on the facing tile)
+- Saves from earlier versions become Solo slot 1
 ### v0.2 - Farming
 - Hoe tills grass/dirt (fades back after 3-5 days if unplanted); seeds by season (turnip spring, tomato summer, pumpkin autumn)
 - Watering can (25 tiles to start), refill at water; every tile needs water every day; crops grow overnight, ripen, harvest with USE
