@@ -182,7 +182,7 @@ class Player {
   }
 
   draw(ctx) {
-    const x = Math.round(this.x), y = Math.round(this.y), step = this.moving && Math.floor(this.anim * 8) % 2, lk = lookColors();
+    const x = Math.round(this.x), y = Math.round(this.y), step = this.moving && Math.floor(this.anim * 8) % 2, lk = lookColors(this.look || character.look);
     ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(x - 5, y - 2, 10, 3);
     ctx.fillStyle = lk.pants;
     ctx.fillRect(x - 4, y - 5, 3, step ? 4 : 5); ctx.fillRect(x + 1, y - 5, 3, step ? 5 : 4);
@@ -195,10 +195,18 @@ class Player {
 
 
 // ===================== MAIN =====================
-const VERSION = '0.3', GAME = 'Windhaven Cove';
+const VERSION = '0.4', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.4', t: 'Co-op multiplayer', c: [
+    'Up to 4 players: host a multiplayer world and friends join with a 6-character code (free PeerJS connection, no accounts)',
+    'Host-run world: crops, trees, drops, the clock and the shipping bin are shared; everyone has their own character and inventory',
+    'Wallets are chosen when a multiplayer world is created: shared, or individual (bin items pay their owner)',
+    'Sleep is a vote: the day advances when every connected player is ready; time stops only when everyone is in a menu',
+    'Waiting-for-host screen: if the host disappears, guests wait up to 3 minutes while the game keeps trying to reconnect',
+    'Join screen, character creation for new guests, players list and join code in the pause menu, keeps the screen awake while playing co-op',
+    'Debug overlay shows the network state'] },
   { v: '0.3', t: 'Main menu and save slots', c: [
     'Title screen and Home screen: Continue, Single Player, Multiplayer, Settings, and Changelog',
     '5 solo and 5 multiplayer save slots, each an independent farm; delete asks for a second tap to confirm',
@@ -418,7 +426,9 @@ function tickDrag() {   // hold a stack for HOLD_MS to pick up half
   if (!drag.down || drag.held || drag.moved) return;
   const bin = drag.from < 0 && drag.binIdx >= 0, it = bin ? binItems[drag.binIdx] : (drag.from >= 0 ? slots[drag.from] : null);
   if (it && it.n >= 2 && performance.now() - drag.t >= HOLD_MS) {
-    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take, q: it.q }; drag.mode = bin ? 'binsplit' : 'split'; selSlot = -1; binSel = -1;
+    if (bin && net.role === 'guest') { binGuestTake(drag.binIdx, true); selSlot = -1; binSel = -1; return; }
+    if (bin && net.role === 'host' && net.wallet === 'individual' && it.owner && it.owner !== 'host') { toast('That belongs to someone else.'); drag.down = false; return; }
+    const take = Math.floor(it.n / 2); it.n -= take; drag.held = { id: it.id, n: take, q: it.q, owner: it.owner }; drag.mode = bin ? 'binsplit' : 'split'; selSlot = -1; binSel = -1;
   }
 }
 Input.onPress = (x, y, type) => {
@@ -431,7 +441,12 @@ Input.onMove = (x, y) => {
   if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 8 * dpr) {
     drag.moved = true;
     if (!drag.held && drag.from >= 0 && slots[drag.from]) { drag.held = slots[drag.from]; slots[drag.from] = null; drag.mode = 'drag'; selSlot = -1; binSel = -1; }
-    else if (!drag.held && drag.binIdx >= 0 && binItems[drag.binIdx]) { drag.held = binItems.splice(drag.binIdx, 1)[0]; drag.mode = 'bin'; selSlot = -1; binSel = -1; }
+    else if (!drag.held && drag.binIdx >= 0 && binItems[drag.binIdx]) {
+      const bi = binItems[drag.binIdx];
+      if (net.role === 'guest') { binGuestTake(drag.binIdx, false); selSlot = -1; binSel = -1; }
+      else if (net.role === 'host' && net.wallet === 'individual' && bi.owner && bi.owner !== 'host') { toast('That belongs to someone else.'); drag.down = false; }
+      else { drag.held = binItems.splice(drag.binIdx, 1)[0]; drag.mode = 'bin'; selSlot = -1; binSel = -1; }
+    }
   }
 };
 Input.onRelease = (x, y) => {
@@ -449,7 +464,7 @@ Input.onRelease = (x, y) => {
 // ---- save / load ----
 const OLD_SAVE_KEY = 'windhaven_cove_save', SETTINGS_KEY = 'wc_settings', SAVE_VER = 3, SLOTS_PER_MODE = 5;
 const slotKey = (mode, id) => `wc_save_${mode}_${id}`;
-let scene = 'title', currentSave = null, playSeconds = 0, devMode = true, delArm = '', pendingSlot = null;
+let scene = 'title', currentSave = null, playSeconds = 0, devMode = true, delArm = '', pendingSlot = null, homeNote = '';
 const character = { name: 'Farmer', look: { skin: 1, hair: 1, shirt: 0, pants: 0 } };   // one per world; look is a plain object so it can grow and be copied later
 const SKIN_TONES = ['#f6d6b8', '#f0c9a0', '#e0a878', '#c68642', '#8d5524', '#5c3a21'];
 const HAIR_COLORS = ['#1a1a1a', '#4a2f1b', '#7a4a21', '#a0452e', '#d2691e', '#e0c068', '#9aa0a6', '#3a6fd8'];
@@ -465,19 +480,18 @@ function loadSettings() {   // device-wide settings (not part of any save)
   } catch (e) {}
 }
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ zoomIdx, devMode })); } catch (e) {} }
+function buildSaveData(rec) {   // rec = a guest's record (for the welcome message); omitted = the local player
+  const me = rec ? { char: rec.char, slots: rec.slots, tier: rec.tier, active: rec.active, can: rec.can, x: rec.x, y: rec.y, gold: net.wallet === 'individual' ? rec.gold : gold }
+    : { char: { name: character.name, look: { ...character.look } }, slots, tier, active, can: { w: canWater, t: canTier }, x: Math.round(player.x), y: Math.round(player.y), gold };
+  return {
+    sv: SAVE_VER, v: VERSION, mode: currentSave ? currentSave.mode : 'multi', savedAt: Date.now(), play: Math.floor(playSeconds),
+    char: me.char, slots: me.slots, tier: me.tier, active: me.active, x: me.x, y: me.y, can: me.can, gold: me.gold, pendingGold,
+    clock: { ...clock }, bin: binItems.map(b => ({ id: b.id, n: b.n, q: b.q, o: b.owner })),
+    soil: soilArr(), gone: goneArr(), drops: dropsArr(), code: net.code, wallet: net.wallet };
+}
 function saveGame() {   // writes the current slot (each farm is independent)
   if (!currentSave) return;
-  try {
-    localStorage.setItem(slotKey(currentSave.mode, currentSave.id), JSON.stringify({
-      sv: SAVE_VER, v: VERSION, mode: currentSave.mode, savedAt: Date.now(), play: Math.floor(playSeconds),
-      char: { name: character.name, look: { ...character.look } },
-      slots, tier, active, x: Math.round(player.x), y: Math.round(player.y),
-      clock: { ...clock }, gold, pendingGold, can: { w: canWater, t: canTier },
-      bin: binItems.map(b => ({ id: b.id, n: b.n, q: b.q })),
-      soil: [...soil].map(([k, v]) => [k, { rev: v.rev, water: v.water ? 1 : 0, fert: v.fert || 0, crop: v.crop ? { id: v.crop.id, age: v.crop.age, withered: v.crop.withered ? 1 : 0 } : null }]),
-      gone: World.objs.map((o, i) => o.gone ? [i, Math.round(o.rg)] : null).filter(Boolean),
-      drops: drops.map(d => ({ id: d.id, n: d.n, q: d.q, x: Math.round(d.x), y: Math.round(d.y) })) }));
-  } catch (e) {}
+  try { const d = buildSaveData(); if (currentSave.mode === 'multi') d.players = net.records; localStorage.setItem(slotKey(currentSave.mode, currentSave.id), JSON.stringify(d)); } catch (e) {}
 }
 function applySave(d) {   // d = parsed save data; missing/invalid fields keep their fresh-world defaults
   try {
@@ -492,8 +506,11 @@ function applySave(d) {   // d = parsed save data; missing/invalid fields keep t
     if (Number.isInteger(d.active) && d.active >= 0 && d.active < HOTBAR) active = d.active;
     const c = d.clock;
     if (c && Number.isInteger(c.year) && c.year >= 0 && Number.isInteger(c.month) && c.month >= 1 && c.month <= 12 && Number.isInteger(c.day) && c.day >= 1 && c.day <= 28 && Number.isFinite(c.min)) Object.assign(clock, { year: c.year, month: c.month, day: c.day, min: Math.max(DAY_START, Math.min(DAY_END, c.min)) });
+    if (d.code) net.code = String(d.code).replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (d.wallet === 'individual') net.wallet = 'individual';
+    if (d.players && typeof d.players === 'object') for (const pid of Object.keys(d.players).slice(0, 12)) { const r = cleanRecord(d.players[pid]); if (r) net.records[pid] = r; }
     binItems.length = 0;
-    if (Array.isArray(d.bin)) for (const b of d.bin.slice(0, 10)) { const bid = b && fixId(b.id); if (b && ITEMS[bid] && ITEMS[bid].v != null && Number.isInteger(b.n) && b.n >= 1) binItems.push({ id: bid, n: b.n, q: ITEMS[bid].quality ? Math.max(1, Math.min(5, b.q | 0 || 1)) : undefined }); }
+    if (Array.isArray(d.bin)) for (const b of d.bin.slice(0, 10)) { const bid = b && fixId(b.id); if (b && ITEMS[bid] && ITEMS[bid].v != null && Number.isInteger(b.n) && b.n >= 1) binItems.push({ id: bid, n: b.n, q: ITEMS[bid].quality ? Math.max(1, Math.min(5, b.q | 0 || 1)) : undefined, owner: b.o || undefined }); }
     if (Number.isFinite(d.gold)) gold = Math.max(0, Math.floor(d.gold));
     if (Number.isFinite(d.pendingGold)) pendingGold = Math.max(0, Math.floor(d.pendingGold));
     if (d.can && Number.isInteger(d.can.t) && d.can.t >= 0 && d.can.t < CAN_CAP.length) { canTier = d.can.t; canWater = Math.max(0, Math.min(CAN_CAP[canTier], Math.floor(d.can.w) || 0)); }
@@ -506,7 +523,7 @@ function applySave(d) {   // d = parsed save data; missing/invalid fields keep t
       }
     }
     if (Array.isArray(d.gone)) for (const g of d.gone) { const o = Array.isArray(g) && World.objs[g[0]]; if (o && (o.k === 'tree' || o.k === 'rock') && Number.isFinite(g[1])) { o.gone = true; o.rg = Math.max(1, Math.min(5, g[1])); } }
-    if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) { const qid = q && fixId(q.id); if (q && ITEMS[qid] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: qid, n: Math.min(q.n, ITEMS[qid].max), q: ITEMS[qid].quality ? Math.max(1, Math.min(5, q.q | 0 || 1)) : undefined, x: q.x, y: q.y, age: 1, sy: q.y }); }
+    if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) { const qid = q && fixId(q.id); if (q && ITEMS[qid] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: qid, n: Math.min(q.n, ITEMS[qid].max), q: ITEMS[qid].quality ? Math.max(1, Math.min(5, q.q | 0 || 1)) : undefined, x: q.x, y: q.y, age: 1, sy: q.y, uid: ++net.dropSeq }); }
     if (Number.isFinite(d.x) && Number.isFinite(d.y) && !World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; }
   } catch (e) {}
 }
@@ -518,15 +535,16 @@ function newWorldState() {   // a completely fresh world (clock, map, farm, inve
   slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; hotTipT = 0; luck = 0.25;
   resetMap(); regrowMul = 1; instaBreak = false; soil.clear(); gold = 0; pendingGold = 0; canTier = 0; canWater = CAN_CAP[0];
   binItems.length = 0; binOpen = false; binSel = -1; invOpen = false; paused = false; fadeT = 0; playSeconds = 0;
+  net.code = ''; net.wallet = 'shared'; net.records = {}; net.sleepReady.clear(); net.myReady = false;
   Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
   player.x = World.spawn.x; player.y = World.spawn.y; player.fx = 0; player.fy = 1; snapCam();
 }
-function resetGame() { newWorldState(); saveGame(); }   // dev kit: restart this farm (keeps the character)
+function resetGame() { const c = net.code, w = net.wallet, r = net.records; newWorldState(); net.code = c; net.wallet = w; net.records = r; netDirtyAll(); saveGame(); }   // dev kit: restart this farm (keeps the character)
 function readSlot(mode, id) { try { const raw = localStorage.getItem(slotKey(mode, id)); if (!raw) return null; const d = JSON.parse(raw); return (d && typeof d === 'object') ? d : { bad: true }; } catch (e) { return { bad: true }; } }
-function enterPlay(mode, id) { currentSave = { mode, id }; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; if (!devMode) debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; }
+function enterPlay(mode, id) { currentSave = { mode, id }; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; if (!devMode) debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; codeInput.style.display = 'none'; if (mode === 'multi') netHostStart(); else netStop(false); }
 function loadSlot(mode, id) { const d = readSlot(mode, id); if (!d || d.bad) return false; newWorldState(); applySave(d); enterPlay(mode, id); return true; }
-function startNewSave(mode, id, name, look) { newWorldState(); character.name = name; Object.assign(character.look, look); enterPlay(mode, id); saveGame(); }
-function exitToMenu() { saveGame(); currentSave = null; paused = false; invOpen = false; binOpen = false; Input.reset(); setScene('home'); }
+function startNewSave(mode, id, name, look, wallet) { newWorldState(); character.name = name; Object.assign(character.look, look); if (mode === 'multi') { net.wallet = wallet === 'individual' ? 'individual' : 'shared'; net.code = genCode(); } enterPlay(mode, id); saveGame(); }
+function exitToMenu() { if (net.role === 'guest') netSend(statePacket()); saveGame(); netStop(true); currentSave = null; paused = false; invOpen = false; binOpen = false; Input.reset(); setScene('home'); }
 function deleteSlot(mode, id) { try { localStorage.removeItem(slotKey(mode, id)); } catch (e) {} delArm = ''; refreshSlots(); }
 function migrateOldSave() {   // a save from v0.2 or earlier becomes Solo slot 1
   try {
@@ -541,17 +559,387 @@ function deleteAllData() {
 }
 resize();
 
+// ===================== NET (co-op multiplayer) =====================
+// Star network: the host runs the world, up to 3 guests connect to the host (PeerJS over WebRTC, all free services).
+// Guests move locally and send their position; world changes are requests the host validates and then broadcasts.
+const MAX_PLAYERS = 4, WAIT_SECS = 180, PEER_PREFIX = 'wcove-', CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PEERJS_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';   // free CDN; only loaded when hosting or joining
+const net = {
+  role: 'none', state: 'idle', code: '', wallet: 'shared', pid: 'host', tp: null, t: 0, status: '', waitLeft: 0, hostCid: null, lastHost: 0, connT: 0,
+  players: new Map(), cidToPid: new Map(), remote: new Map(), records: {}, dirty: {}, tPos: 0, tFlush: 0, tClock: 0, tPing: 0, tState: 0, tRetry: 0, hostRetry: null,
+  sleepReady: new Set(), sleepInfo: { ready: 0, total: 1 }, myReady: false, dropSeq: 0, reqSeq: 0, pending: new Map(), hasState: false, menuSent: false, binSig: '', goldSig: null
+};
+let wakeLock = null;
+const myPid = () => net.role === 'guest' ? net.pid : 'host';
+function genCode() { return Array.from({ length: 6 }, () => CODE_CHARS[Math.random() * CODE_CHARS.length | 0]).join(''); }
+function devPid() { try { let p = localStorage.getItem('wc_pid'); if (!p) { p = Array.from({ length: 12 }, () => CODE_CHARS[Math.random() * 32 | 0]).join(''); localStorage.setItem('wc_pid', p); } return p; } catch (e) { return 'p' + (Math.random() * 1e9 | 0); } }
+function cleanLook(l) { const o = { skin: 1, hair: 1, shirt: 0, pants: 0 }; if (l) for (const k of Object.keys(LOOK_LEN)) if (Number.isInteger(l[k]) && l[k] >= 0 && l[k] < LOOK_LEN[k]) o[k] = l[k]; return o; }
+function cleanSlots(arr) {
+  const out = new Array(MAXSLOTS).fill(null); if (!Array.isArray(arr)) return out;
+  for (let i = 0; i < MAXSLOTS; i++) { const s = arr[i], sid = s && fixId(s.id); if (s && ITEMS[sid] && Number.isInteger(s.n) && s.n >= 1) out[i] = { id: sid, n: Math.min(s.n, ITEMS[sid].max), ...(ITEMS[sid].quality ? { q: Math.max(1, Math.min(5, s.q | 0 || 1)) } : {}) }; }
+  return out;
+}
+function cleanRecord(r) {
+  if (!r || !r.char) return null;
+  const t = Number.isInteger(r.tier) ? Math.max(0, Math.min(3, r.tier)) : 0, ct = r.can && Number.isInteger(r.can.t) ? Math.max(0, Math.min(CAN_CAP.length - 1, r.can.t)) : 0;
+  return { char: { name: String(r.char.name || 'Farmer').slice(0, 20), look: cleanLook(r.char.look) }, slots: cleanSlots(r.slots), tier: t, active: Number.isInteger(r.active) ? Math.max(0, Math.min(HOTBAR - 1, r.active)) : 0,
+    can: { w: Math.max(0, Math.min(CAN_CAP[ct], Math.floor(r.can && r.can.w) || 0)), t: ct }, gold: Math.max(0, Math.floor(r.gold) || 0), x: Number.isFinite(r.x) ? r.x : World.spawn.x, y: Number.isFinite(r.y) ? r.y : World.spawn.y };
+}
+// ---- world (de)serialisation shared by saves and network messages ----
+function soilArr() { return [...soil].map(([k, v]) => [k, { rev: v.rev, water: v.water ? 1 : 0, fert: v.fert || 0, crop: v.crop ? { id: v.crop.id, age: v.crop.age, withered: v.crop.withered ? 1 : 0 } : null }]); }
+function soilFromArr(arr) {
+  soil.clear();
+  for (const e of arr.slice(0, 4000)) {
+    const k = e && e[0], v = e && e[1];
+    if (Number.isInteger(k) && k >= 0 && k < MW * MH && v) {
+      const sv = { rev: Math.max(1, Math.min(5, v.rev | 0 || 3)), water: !!v.water, fert: Math.max(0, Math.min(4, v.fert | 0)) };
+      if (v.crop && ITEMS[v.crop.id] && ITEMS[v.crop.id].quality) sv.crop = { id: v.crop.id, age: Math.max(0, v.crop.age | 0), withered: !!v.crop.withered };
+      soil.set(k, sv);
+    }
+  }
+}
+function goneArr() { return World.objs.map((o, i) => o.gone ? [i, Math.round(o.rg)] : null).filter(Boolean); }
+function goneFromArr(arr) { const m = new Map(arr); for (const o of World.objs) if (o.k === 'tree' || o.k === 'rock') { if (m.has(o.i)) { o.gone = true; o.rg = m.get(o.i); } else if (o.gone) { o.gone = false; o.hp = undefined; } } }
+function dropsArr() { return drops.map(d => ({ u: d.uid, id: d.id, n: d.n, q: d.q, x: Math.round(d.x), y: Math.round(d.y) })); }
+function addDrop(o) { o.uid = ++net.dropSeq; drops.push(o); netDirty('drops'); }
+function dropsMerge(list) {
+  const have = new Map(drops.filter(d => d.uid).map(d => [d.uid, d])), keep = new Set();
+  for (const e of list.slice(0, 300)) { if (!e || !ITEMS[e.id]) continue; keep.add(e.u); if (!have.has(e.u)) drops.push({ k: 'drop', uid: e.u, id: e.id, n: e.n, q: e.q, x: e.x, y: e.y, age: 1, sy: e.y }); else have.get(e.u).n = e.n; }
+  for (let i = drops.length - 1; i >= 0; i--) if (!keep.has(drops[i].uid)) drops.splice(i, 1);
+}
+function netDirty(k) { if (net.role === 'host') net.dirty[k] = true; }
+function netDirtyAll() { if (net.role === 'host') Object.assign(net.dirty, { soil: 1, gone: 1, drops: 1, bin: 1, clock: 1, gold: 1, sleep: 1 }); }
+// ---- transport (PeerJS). Tests swap this for an in-memory transport via WC_TEST_TRANSPORT ----
+class PeerTransport {
+  constructor() { this.peer = null; this.conns = new Map(); this.h = {}; this.dead = false; }
+  on(h) { this.h = h; }
+  load() {
+    return new Promise((res, rej) => {
+      if (typeof Peer !== 'undefined') return res();
+      const sc = document.createElement('script'); sc.src = PEERJS_URL; sc.onload = res; sc.onerror = () => rej(new Error('load-failed')); document.head.appendChild(sc);
+    });
+  }
+  host(id) {
+    this.load().then(() => {
+      if (this.dead) return;
+      const p = this.peer = new Peer(id);
+      p.on('open', () => this.h.ready && this.h.ready());
+      p.on('connection', c => this.attach(c));
+      p.on('error', e => this.h.error && this.h.error(e && e.type ? e.type : String(e)));
+      p.on('disconnected', () => this.h.signalLost && this.h.signalLost());
+    }).catch(e => this.h.error && this.h.error(e.message || 'load-failed'));
+  }
+  join(hostId) {
+    this.load().then(() => {
+      if (this.dead) return;
+      const p = this.peer = new Peer();
+      p.on('open', () => this.attach(p.connect(hostId, { reliable: true, serialization: 'json' })));
+      p.on('error', e => this.h.error && this.h.error(e && e.type ? e.type : String(e)));
+    }).catch(e => this.h.error && this.h.error(e.message || 'load-failed'));
+  }
+  attach(c) {
+    c.on('open', () => { this.conns.set(c.peer, c); this.h.open && this.h.open(c.peer); });
+    c.on('data', d => this.h.data && this.h.data(c.peer, d));
+    c.on('close', () => { if (this.conns.get(c.peer) === c) this.conns.delete(c.peer); this.h.close && this.h.close(c.peer); });
+    c.on('error', () => {});
+  }
+  send(cid, m) { const c = this.conns.get(cid); if (c && c.open) { try { c.send(m); } catch (e) {} } }
+  closeConn(cid) { const c = this.conns.get(cid); if (c) { try { c.close(); } catch (e) {} this.conns.delete(cid); } }
+  resume() { try { if (this.peer && !this.peer.destroyed && this.peer.disconnected) this.peer.reconnect(); } catch (e) {} }
+  destroy() { this.dead = true; try { this.peer && this.peer.destroy(); } catch (e) {} }
+  destroyLater(ms) { setTimeout(() => this.destroy(), ms); }
+}
+const makeTransport = () => (typeof WC_TEST_TRANSPORT !== 'undefined') ? WC_TEST_TRANSPORT() : new PeerTransport();
+async function netWake(on) {   // ask the phone to keep the screen awake while playing co-op
+  try { if (on) { if (typeof navigator !== 'undefined' && navigator.wakeLock && !wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } else if (wakeLock) { const w = wakeLock; wakeLock = null; await w.release(); } } catch (e) { wakeLock = null; }
+}
+function netBroadcast(m) { if (net.role !== 'host' || !net.tp) return; for (const pl of net.players.values()) if (pl.online) net.tp.send(pl.cid, m); }
+function netSend(m) { if (net.role === 'guest' && net.tp && net.hostCid) net.tp.send(net.hostCid, m); }
+function netReq(op, data, cb) { if (net.state !== 'joined') { toast('Not connected to the host.'); return; } const rid = ++net.reqSeq; net.pending.set(rid, cb || (() => {})); netSend({ t: 'req', rid, op, ...data }); }
+function netStop(notify) {
+  const tp = net.tp;
+  if (tp) { if (notify && net.role === 'host') netBroadcast({ t: 'end' }); if (notify && net.role === 'guest') netSend({ t: 'bye' }); try { notify ? tp.destroyLater(400) : tp.destroy(); } catch (e) {} }
+  net.tp = null; net.role = 'none'; net.state = 'idle'; net.players.clear(); net.cidToPid.clear(); net.remote.clear(); net.pending.clear(); net.sleepReady.clear(); net.myReady = false; net.hostRetry = null; net.hasState = false; net.dirty = {}; netWake(false);
+}
+function leaveToHome(msg) { netStop(false); currentSave = null; paused = false; invOpen = false; binOpen = false; Input.reset(); setScene('home'); homeNote = msg || ''; }
+// ---- host ----
+function netHostStart() {
+  netStop(false);
+  net.role = 'host'; net.state = 'starting'; net.pid = 'host'; net.t = 0; net.status = ''; net.binSig = ''; net.goldSig = null;
+  if (!net.code) net.code = genCode();
+  netWake(true); netOpenHost(0);
+}
+function netOpenHost(attempt) {
+  const tp = net.tp = makeTransport();
+  tp.on({
+    ready: () => { if (net.tp === tp) { net.state = 'open'; net.status = ''; netDirtyAll(); } },
+    data: hostOnData, open: () => {}, close: hostOnClose,
+    error: err => {
+      if (net.tp !== tp) return;
+      if (err === 'unavailable-id' && attempt < 6) { net.state = 'starting'; net.hostRetry = { at: net.t + 2.5, attempt: attempt + 1 }; }
+      else { net.state = 'offline'; net.status = 'Multiplayer unavailable (' + err + ')'; toast('Co-op unavailable - playing offline'); }
+    },
+    signalLost: () => { if (net.tp === tp) { try { tp.resume(); } catch (e) {} } }
+  });
+  tp.host(PEER_PREFIX + net.code);
+}
+function onlinePids() { return ['host', ...[...net.players.values()].filter(p => p.online).map(p => p.pid)]; }
+function hostOnData(cid, m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.t === 'hello') return hostHello(cid, m);
+  if (m.t === 'char') return hostChar(cid, m);
+  const pid = net.cidToPid.get(cid), pl = pid && net.players.get(pid); if (!pl) return;
+  pl.last = net.t;
+  switch (m.t) {
+    case 'pos': if (pl.online) Object.assign(pl, { x: +m.x || 0, y: +m.y || 0, fx: m.fx | 0, fy: m.fy | 0, mv: !!m.mv, held: typeof m.held === 'string' && ITEMS[m.held] ? m.held : null }); break;
+    case 'pstate': hostStoreState(pl, m); break;
+    case 'menu': pl.menu = !!m.open; break;
+    case 'sleep': if (pl.online) hostSleep(pid, !!m.ready); break;
+    case 'resync': netDirtyAll(); net.dirty.players = true; break;
+    case 'req': { if (!pl.online) break; const r = handleReq(pl, m); net.tp.send(cid, { t: 'res', rid: m.rid, ...r }); break; }
+    case 'bye': hostDrop(pid, true); break;
+  }
+}
+function hostHello(cid, m) {
+  if (m.ver !== VERSION) { net.tp.send(cid, { t: 'reject', why: 'version', host: VERSION }); return; }
+  const pid = String(m.pid || '').replace(/[^A-Z0-9a-z]/g, '').slice(0, 24); if (!pid || pid === 'host') return;
+  const cur = net.players.get(pid), online = [...net.players.values()].filter(p => p.online && p.pid !== pid).length + 1;
+  if (online >= MAX_PLAYERS) { net.tp.send(cid, { t: 'reject', why: 'full' }); return; }
+  if (cur && cur.cid !== cid) { net.cidToPid.delete(cur.cid); try { net.tp.closeConn(cur.cid); } catch (e) {} }
+  const rec = net.records[pid];
+  if (!rec) { net.cidToPid.set(cid, pid); net.players.set(pid, { pid, cid, online: false, pending: true, last: net.t }); net.tp.send(cid, { t: 'needchar' }); return; }
+  hostAccept(cid, pid, rec);
+}
+function hostChar(cid, m) {
+  const pid = net.cidToPid.get(cid), pl = pid && net.players.get(pid); if (!pl || !pl.pending) return;
+  const name = String(m.name || 'Farmer').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Farmer';
+  const rec = net.records[pid] = { char: { name, look: cleanLook(m.look) }, slots: new Array(MAXSLOTS).fill(null), tier: 0, active: 0, can: { w: CAN_CAP[0], t: 0 }, gold: 0, x: World.spawn.x, y: World.spawn.y };
+  hostAccept(cid, pid, rec);
+}
+function hostAccept(cid, pid, rec) {
+  net.cidToPid.set(cid, pid);
+  const pl = net.players.get(pid) || {};
+  Object.assign(pl, { pid, cid, online: true, pending: false, last: net.t, menu: false, x: rec.x, y: rec.y, fx: 0, fy: 1, mv: false, held: null, name: rec.char.name, look: rec.char.look });
+  net.players.set(pid, pl);
+  net.tp.send(cid, { t: 'welcome', pid, wallet: net.wallet, code: net.code, data: buildSaveData(rec) });
+  netDirtyAll(); toast(`${rec.char.name} joined`); broadcastPlayers();
+}
+function hostStoreState(pl, m) {
+  const rec = net.records[pl.pid]; if (!rec) return;
+  if (Array.isArray(m.slots)) rec.slots = cleanSlots(m.slots);
+  if (Number.isInteger(m.tier)) rec.tier = Math.max(0, Math.min(3, m.tier));
+  if (Number.isInteger(m.active)) rec.active = Math.max(0, Math.min(HOTBAR - 1, m.active));
+  if (m.can && Number.isInteger(m.can.t) && m.can.t >= 0 && m.can.t < CAN_CAP.length) rec.can = { t: m.can.t, w: Math.max(0, Math.min(CAN_CAP[m.can.t], Math.floor(m.can.w) || 0)) };
+  if (Number.isFinite(m.x) && Number.isFinite(m.y)) { rec.x = m.x; rec.y = m.y; }
+}
+function hostDrop(pid, left) {
+  const pl = net.players.get(pid); if (!pl) return;
+  const was = pl.online; pl.online = false; net.cidToPid.delete(pl.cid); net.sleepReady.delete(pid); net.players.delete(pid);
+  if (net.records[pid] && was) toast(`${net.records[pid].char.name} ${left ? 'left' : 'disconnected'}`);
+  net.dirty.sleep = true; net.dirty.players = true; if (was) checkSleep();
+}
+function hostOnClose(cid) { const pid = net.cidToPid.get(cid); if (pid) hostDrop(pid, false); }
+function handleReq(pl, m) {   // guest requests: the host checks them against the real world, applies them and broadcasts the result
+  const tx = m.tx | 0, ty = m.ty | 0, reach = (x, y) => Math.hypot((x + 0.5) * TILE - pl.x, (y + 0.5) * TILE - pl.y) < 64;
+  switch (m.op) {
+    case 'till': if (!reach(tx, ty) || !canTill(tx, ty)) return { ok: false }; tillTile(tx, ty); return { ok: true };
+    case 'water': return { ok: reach(tx, ty) && worldWater(tx, ty) };
+    case 'plant': { const s = soilAt(tx, ty); if (!reach(tx, ty) || !s || s.crop || !SEED[m.seed]) return { ok: false }; const msg = worldPlant(tx, ty, m.seed); return msg ? { ok: false, msg } : { ok: true }; }
+    case 'fert': { const s = soilAt(tx, ty); if (!reach(tx, ty) || !s || s.crop || !FERT[m.item]) return { ok: false }; const msg = worldFert(tx, ty, m.item); return msg ? { ok: false, msg } : { ok: true }; }
+    case 'harvest': { const s = soilAt(tx, ty); if (!reach(tx, ty) || !s || !s.crop || s.crop.withered || !cropRipe(s.crop)) return { ok: false }; return { ok: true, ...worldHarvest(tx, ty) }; }
+    case 'clear': { const s = soilAt(tx, ty); if (!reach(tx, ty) || !s || !s.crop || !s.crop.withered) return { ok: false }; clearCrop(tx, ty); return { ok: true }; }
+    case 'hit': { const o = World.objs[m.i | 0]; if (!o || o.gone || !TOOLS[m.tool] || TOOLS[m.tool].hits !== o.k || !reach(o.x, o.y)) return { ok: false }; hitObj(o); return { ok: true }; }
+    case 'pickup': { const i = drops.findIndex(d => d.uid === m.u); if (i < 0) return { ok: false }; const d = drops[i]; drops.splice(i, 1); netDirty('drops'); return { ok: true, id: d.id, n: d.n, q: d.q }; }
+    case 'dropitem': { if (!ITEMS[m.id]) return { ok: false }; addDrop({ k: 'drop', id: m.id, q: ITEMS[m.id].quality ? (m.q | 0 || 1) : undefined, n: Math.max(1, m.n | 0), x: pl.x, y: pl.y, age: -2, sy: 0 }); return { ok: true }; }
+    case 'binadd': {
+      const it = ITEMS[m.id]; if (!it || it.v == null) return { ok: false, msg: "That can't be sold." };
+      const n = Math.max(1, m.n | 0), q = it.quality ? Math.max(1, Math.min(5, m.q | 0 || 1)) : undefined, ex = binItems.find(b => b.id === m.id && b.q === q && (b.owner || 'host') === pl.pid);
+      if (!ex && binItems.length >= 10) return { ok: false, msg: 'The bin is full.' };
+      if (ex) ex.n += n; else binItems.push({ id: m.id, n, q, owner: pl.pid });
+      return { ok: true };
+    }
+    case 'binget': {
+      const idx = m.idx | 0, b = binItems[idx]; if (!b) return { ok: false, msg: 'That is gone.' };
+      if (net.wallet === 'individual' && (b.owner || 'host') !== pl.pid) return { ok: false, msg: 'That belongs to someone else.' };
+      const take = m.half && b.n >= 2 ? Math.floor(b.n / 2) : b.n, out = { ok: true, id: b.id, n: take, q: b.q };
+      b.n -= take; if (b.n <= 0) binItems.splice(idx, 1); return out;
+    }
+  }
+  return { ok: false };
+}
+// sleeping and pausing in co-op
+function sleepCounts() { return net.role === 'host' ? { ready: net.sleepReady.size, total: onlinePids().length } : net.sleepInfo; }
+function sleepPressed() {
+  if (net.role === 'none') { sleepUntilMorning(); return; }
+  if (net.state !== 'open' && net.state !== 'joined' && net.role === 'host' && onlinePids().length === 1) { sleepUntilMorning(); return; }   // co-op offline: behaves like single player
+  net.myReady = !net.myReady;
+  if (net.role === 'host') hostSleep('host', net.myReady); else netSend({ t: 'sleep', ready: net.myReady });
+}
+function hostSleep(pid, ready) { if (ready) net.sleepReady.add(pid); else net.sleepReady.delete(pid); net.dirty.sleep = true; checkSleep(); }
+function checkSleep() {
+  const on = onlinePids(); net.dirty.sleep = true;
+  if (net.sleepReady.size && on.every(p => net.sleepReady.has(p))) { net.sleepReady.clear(); net.myReady = false; paused = false; Input.reset(); startNewDay(); }
+}
+function allInMenu() { return (paused || invOpen) && [...net.players.values()].every(p => !p.online || p.menu); }
+function netAfterNewDay() {
+  if (net.role !== 'host') return;
+  net.sleepReady.clear(); net.myReady = false; netDirtyAll(); net.dirty.players = true; netBroadcast({ t: 'newday' });
+}
+// ---- host: periodic broadcasts ----
+function playersList() {
+  const L = [{ pid: 'host', name: character.name, look: character.look, x: Math.round(player.x * 10) / 10, y: Math.round(player.y * 10) / 10, fx: player.fx, fy: player.fy, mv: player.moving, held: slots[active] ? slots[active].id : null, rdy: net.sleepReady.has('host') }];
+  for (const p of net.players.values()) if (p.online) L.push({ pid: p.pid, name: p.name, look: p.look, x: p.x, y: p.y, fx: p.fx, fy: p.fy, mv: p.mv, held: p.held, rdy: net.sleepReady.has(p.pid) });
+  return L;
+}
+function broadcastPlayers() { const list = playersList(); applyPlayersList(list, 'host'); netBroadcast({ t: 'players', list }); }
+function applyPlayersList(list, meId) {
+  const seen = new Set();
+  for (const e of list || []) {
+    if (!e || e.pid === meId) continue; seen.add(e.pid);
+    let r = net.remote.get(e.pid);
+    if (!r) { r = { pl: new Player(+e.x || 0, +e.y || 0) }; net.remote.set(e.pid, r); }
+    r.pl.look = cleanLook(e.look); r.name = String(e.name || 'Player').slice(0, 20); r.tx = +e.x || 0; r.ty = +e.y || 0; r.fx = e.fx | 0; r.fy = e.fy | 0; r.mv = !!e.mv; r.held = e.held && ITEMS[e.held] ? e.held : null; r.rdy = !!e.rdy;
+  }
+  for (const pid of [...net.remote.keys()]) if (!seen.has(pid)) net.remote.delete(pid);
+}
+function netSmooth(dt) {
+  for (const r of net.remote.values()) { const p = r.pl, k = Math.min(1, dt * 12); p.x += (r.tx - p.x) * k; p.y += (r.ty - p.y) * k; p.fx = r.fx; p.fy = r.fy; p.moving = !!r.mv; p.anim = p.moving ? p.anim + dt : 0; p.heldId = r.held; p.sy = p.y; }
+}
+function flushWorld() {
+  const d = net.dirty; if (!Object.keys(d).length) return;
+  const m = { t: 'world' };
+  if (d.soil) m.soil = soilArr(); if (d.gone) m.gone = goneArr(); if (d.drops) m.drops = dropsArr();
+  if (d.bin) m.bin = binItems.map(b => ({ id: b.id, n: b.n, q: b.q, o: b.owner }));
+  if (d.clock) m.clock = { ...clock }; if (d.gold && net.wallet === 'shared') m.gold = gold;
+  if (d.hits) m.hits = d.hits; if (d.sleep) m.sleep = sleepCounts();
+  net.dirty = {}; netBroadcast(m);
+}
+function hostUpdate(dt) {
+  if (net.hostRetry && net.t >= net.hostRetry.at) { const a = net.hostRetry.attempt; net.hostRetry = null; try { net.tp.destroy(); } catch (e) {} netOpenHost(a); }
+  for (const pl of [...net.players.values()]) { if (pl.online && net.t - pl.last > 8) hostDrop(pl.pid, false); else if (pl.pending && net.t - pl.last > 120) { net.cidToPid.delete(pl.cid); net.players.delete(pl.pid); } }
+  net.tPos += dt; net.tFlush += dt; net.tClock += dt; net.tPing += dt;
+  const bs = JSON.stringify(binItems); if (bs !== net.binSig) { net.binSig = bs; net.dirty.bin = true; }
+  if (net.wallet === 'shared' && net.goldSig !== gold) { net.goldSig = gold; net.dirty.gold = true; }
+  if (net.tPos >= 0.1) { net.tPos = 0; broadcastPlayers(); }
+  if (net.tFlush >= 0.2) { net.tFlush = 0; flushWorld(); }
+  if (net.tClock >= 1) { net.tClock = 0; net.dirty.clock = true; }
+  if (net.tPing >= 2) { net.tPing = 0; netBroadcast({ t: 'ping' }); }
+}
+// ---- guest ----
+function netJoin(code) {
+  netStop(false);
+  code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 6) { net.status = 'Enter the 6-character code from the host.'; net.state = 'failed'; return; }
+  net.role = 'guest'; net.state = 'connecting'; net.code = code; net.pid = devPid(); net.t = 0; net.connT = 0; net.status = 'Connecting...'; net.hasState = false; net.myReady = false; net.remote.clear(); net.lastHost = 0;
+  netWake(true); guestConnect();
+}
+function guestConnect() {
+  if (net.tp) { try { net.tp.destroy(); } catch (e) {} }
+  const tp = net.tp = makeTransport();
+  tp.on({
+    open: cid => { if (net.tp !== tp) return; net.hostCid = cid; tp.send(cid, { t: 'hello', pid: net.pid, ver: VERSION }); },
+    data: (cid, m) => { if (net.tp === tp) guestOnData(cid, m); },
+    close: () => { if (net.tp === tp && net.state === 'joined') net.lastHost = net.t - 100; },   // treat as silence: go straight to the waiting screen
+    error: err => {
+      if (net.tp !== tp || net.state !== 'connecting') return;
+      net.state = 'failed';
+      net.status = err === 'peer-unavailable' ? 'Host not found. Check the code, and make sure the host is in the game.' : err === 'load-failed' ? 'Could not load the multiplayer library. Are you online?' : 'Could not connect (' + err + ').';
+    }
+  });
+  tp.join(PEER_PREFIX + net.code);
+}
+function guestOnData(cid, m) {
+  if (!m || typeof m !== 'object') return;
+  net.lastHost = net.t;
+  if (net.state === 'waiting' && ['players', 'world', 'ping', 'res'].includes(m.t)) { net.state = 'joined'; toast('Reconnected'); netSend({ t: 'resync' }); netSend(statePacket()); }
+  switch (m.t) {
+    case 'reject': net.state = 'failed'; net.status = m.why === 'version' ? `Different game versions (host ${m.host}, you ${VERSION}). Refresh the page and try again.` : m.why === 'full' ? 'That game is full (4 players).' : 'The host refused the connection.'; if (scene === 'create') setScene('join'); try { net.tp.destroy(); } catch (e) {} break;
+    case 'needchar': pendingSlot = { mode: 'join' }; draft = { skin: 1, hair: 1, shirt: 0, pants: 0, wallet: 'shared' }; nameInput.value = ''; net.status = ''; setScene('create'); break;
+    case 'welcome': guestWelcome(m); break;
+    case 'players': applyPlayersList(m.list, net.pid); break;
+    case 'world': applyWorldMsg(m); break;
+    case 'res': { const cb = net.pending.get(m.rid); if (cb) { net.pending.delete(m.rid); cb(m); } break; }
+    case 'newday': fadeT = 1.2; net.myReady = false; break;
+    case 'paid': gold = m.gold; toast(`Shipping bin: +${m.amount}${CURRENCY}`); break;
+    case 'end': leaveToHome('The host ended the session. Your progress is saved on their game.'); break;
+  }
+}
+function guestWelcome(m) {
+  const keep = net.hasState ? { slots: slots.map(s => s && { ...s }), tier, active, canTier, canWater, name: character.name, look: { ...character.look }, gold: m.wallet === 'individual' ? gold : null, x: player.x, y: player.y } : null;
+  newWorldState(); applySave(m.data);
+  net.wallet = m.wallet === 'individual' ? 'individual' : 'shared'; net.code = m.code || net.code; net.pid = m.pid || net.pid;
+  if (keep) {   // reconnecting: your own inventory and position are newer than the host's copy
+    for (let i = 0; i < MAXSLOTS; i++) slots[i] = keep.slots[i] || null;
+    tier = keep.tier; active = keep.active; canTier = keep.canTier; canWater = keep.canWater; character.name = keep.name; Object.assign(character.look, keep.look);
+    if (keep.gold !== null) gold = keep.gold; player.x = keep.x; player.y = keep.y;
+  }
+  net.pending.clear(); net.hasState = true; net.state = 'joined'; net.lastHost = net.t; net.status = '';
+  if (scene !== 'play') enterPlayGuest(); else snapCam();
+  netSend(statePacket());
+}
+function enterPlayGuest() { currentSave = null; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; codeInput.style.display = 'none'; }
+function statePacket() { return { t: 'pstate', slots: slots.map(s => s ? { id: s.id, n: s.n, q: s.q } : null), tier, active, can: { w: canWater, t: canTier }, x: Math.round(player.x), y: Math.round(player.y) }; }
+function applyWorldMsg(m) {
+  if (m.soil) soilFromArr(m.soil);
+  if (m.gone) goneFromArr(m.gone);
+  if (m.drops) dropsMerge(m.drops);
+  if (m.bin) { binItems.length = 0; for (const b of m.bin) if (b && ITEMS[b.id]) binItems.push({ id: b.id, n: b.n, q: b.q, owner: b.o }); if (binSel >= binItems.length) binSel = -1; }
+  if (m.clock) Object.assign(clock, { year: m.clock.year, month: m.clock.month, day: m.clock.day, min: m.clock.min });
+  if (typeof m.gold === 'number') gold = m.gold;
+  if (m.hits) for (const i of m.hits) { const o = World.objs[i]; if (o) o.shake = 0.25; }
+  if (m.sleep) net.sleepInfo = m.sleep;
+}
+function guestUpdate(dt) {
+  net.tPos += dt; net.tPing += dt; net.tState += dt;
+  if (net.state === 'connecting') { net.connT += dt; if (net.connT > 20) { net.state = 'failed'; net.status = 'Could not reach the host. If you are on mobile data, try the same Wi-Fi as the host.'; try { net.tp.destroy(); } catch (e) {} } }
+  else if (net.state === 'joined') {
+    if (net.t - net.lastHost > 6) { net.state = 'waiting'; net.waitLeft = WAIT_SECS; net.tRetry = 0; return; }
+    if (net.tPos >= 0.1) { net.tPos = 0; netSend({ t: 'pos', x: Math.round(player.x * 10) / 10, y: Math.round(player.y * 10) / 10, fx: player.fx, fy: player.fy, mv: player.moving, held: slots[active] ? slots[active].id : null }); }
+    if (net.tState >= 3) { net.tState = 0; netSend(statePacket()); }
+    if (net.tPing >= 2) { net.tPing = 0; netSend({ t: 'ping' }); }
+    const mn = paused || invOpen; if (mn !== net.menuSent) { net.menuSent = mn; netSend({ t: 'menu', open: mn }); }
+  } else if (net.state === 'waiting') {
+    net.waitLeft -= dt; net.tRetry += dt;
+    if (net.tRetry >= 3) { net.tRetry = 0; guestConnect(); }
+    if (net.waitLeft <= 0) leaveToHome('The host did not come back. Your progress is saved on their game - rejoin with the same code later.');
+  }
+}
+function netUpdate(dt) { if (net.role === 'none') return; net.t += dt; if (net.role === 'host') hostUpdate(dt); else guestUpdate(dt); }
+function netResume() {   // the app came back to the foreground
+  net.lastHost = net.t; for (const pl of net.players.values()) pl.last = net.t;
+  if (net.role !== 'none') { netWake(true); if (net.tp) try { net.tp.resume(); } catch (e) {} if (net.role === 'guest' && net.state === 'joined') netSend({ t: 'ping' }); }
+}
+// guest actions: ask the host to change the world, and apply the item side effects when the host confirms
+function consumeId(id) { let i = (slots[active] && slots[active].id === id) ? active : slots.findIndex(s => s && s.id === id); if (i < 0) return; slots[i].n -= 1; if (slots[i].n <= 0) slots[i] = null; }
+function giveItem(id, n, q) { const left = addItem(id, n, q); if (left > 0) netReq('dropitem', { id, n: left, q }); }
+function guestAct(a, it) {
+  const at = { tx: a.tx, ty: a.ty };
+  switch (a.kind) {
+    case 'hit': netReq('hit', { i: a.o.i, tool: it.id }); break;
+    case 'till': netReq('till', at); break;
+    case 'water': if (canWater <= 0) { toast('The watering can is empty. Refill it at water.'); break; } netReq('water', at, r => { if (r.ok) canWater = Math.max(0, canWater - 1); }); break;
+    case 'refill': canWater = CAN_CAP[canTier]; toast('Watering can refilled'); break;
+    case 'plant': netReq('plant', { ...at, seed: it.id }, r => { if (r.ok) consumeId(it.id); else if (r.msg) toast(r.msg); }); break;
+    case 'fert': netReq('fert', { ...at, item: it.id }, r => { if (r.ok) consumeId(it.id); else if (r.msg) toast(r.msg); }); break;
+    case 'harvest': netReq('harvest', at, r => { if (r.ok) giveItem(r.id, 1, r.q); }); break;
+    case 'clear': netReq('clear', at); break;
+    case 'bin': openBin(); break;
+    case 'soon': if (toastT <= 0) toast(`${ITEMS[it.id].n}: coming in a later update`); break;
+  }
+}
+function ownerLook(o) { if (o === myPid()) return character.look; const r = net.remote.get(o); return r ? r.pl.look : null; }
+
 // ---------- menus ----------
 let resetArm = false;
 function cancelMenus() { dragReturn(); selSlot = -1; hotTipT = 0; resetArm = false; Input.reset(); }
 function pauseGame() { if (scene === 'play' && !paused) { paused = true; pauseView = 'main'; if (binOpen) closeBin(); invOpen = false; cancelMenus(); saveGame(); } }
 function toggleInv() { if (paused) return; if (binOpen) closeBin(); else invOpen = !invOpen; cancelMenus(); }
 function openView(v) { pauseView = v; clScroll = 0; resetArm = false; delArm = ''; }
-document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
-addEventListener('blur', pauseGame);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (net.role === 'none') pauseGame(); } else netResume(); });
+addEventListener('blur', () => { if (net.role === 'none') pauseGame(); });
 addEventListener('pagehide', saveGame);
-Input.attach(canvas, () => ui, () => scene !== 'play' || paused || invOpen);
-Input.onScroll = dy => { if (scene !== 'play' ? scene !== 'title' && scene !== 'home' && scene !== 'create' : (paused && pauseView !== 'main')) clScroll += dy; };
+Input.attach(canvas, () => ui, () => scene !== 'play' || paused || invOpen || (net.role === 'guest' && net.state !== 'joined'));
+Input.onScroll = dy => { if (scene !== 'play' ? scene !== 'title' && scene !== 'home' && scene !== 'create' && scene !== 'join' : (paused && pauseView !== 'main')) clScroll += dy; };
 Input.onWheel = d => { if (!paused && !invOpen) { active = (active + d + HOTBAR) % HOTBAR; hotTipT = 0; } };
 Input.onKey = code => {
   if (scene !== 'play') { menuKey(code); return; }
@@ -564,11 +952,13 @@ Input.onKey = code => {
 };
 
 function update(dt) {
-  playSeconds += dt;
-  player.update(dt, Input.vector());
+  const frozen = paused || invOpen;   // only co-op keeps the world running behind a menu
+  if (!frozen) playSeconds += dt;
+  player.update(dt, frozen ? { x: 0, y: 0 } : Input.vector());
   actionCd = Math.max(0, actionCd - dt); swingT = Math.max(0, swingT - dt); toastT = Math.max(0, toastT - dt);
-  if (actionCd <= 0 && Input.consumeAction()) doAction();
-  updateWorld(dt); updateClock(dt);
+  if (!frozen && actionCd <= 0 && Input.consumeAction()) doAction();
+  updateWorld(dt); if (net.role !== 'guest' && !(net.role === 'host' && allInMenu())) updateClock(dt);
+  netSmooth(dt);
   const c = camTarget(), k = 1 - Math.pow(0.001, dt);
   cam.x += (c.x - cam.x) * k; cam.y += (c.y - cam.y) * k;
   hint = Math.max(0, hint - dt);
@@ -594,7 +984,7 @@ function updateClock(dt) {
 function overlapsPlayer(o) { const h = player.hb, b = o.hb; return h.x < b.x + b.w + 2 && h.x + h.w > b.x - 2 && h.y < b.y + b.h + 2 && h.y + h.h > b.y - 2; }
 function startNewDay() {   // advance the calendar; growth and regrowth tick once per new day
   clock.day++; if (clock.day > 28) { clock.day = 1; clock.month++; if (clock.month > 12) { clock.month = 1; clock.year++; } }
-  clock.min = DAY_START; lateNotified = false; growFarm(); payShipping();
+  clock.min = DAY_START; lateNotified = false; growFarm(); payShipping(); netAfterNewDay();
   for (const o of World.objs) if (o.gone) { o.rg -= 1; if (o.rg <= 0) { if (overlapsPlayer(o)) o.rg = 1; else { o.gone = false; o.hp = undefined; } } }
   fadeT = 1.2; saveGame();
 }
@@ -628,7 +1018,13 @@ function drawClock() {
   txt(`${WEEKDAYS[(clock.day - 1) % 7]} ${clock.day}  ${MONTH_NAMES[clock.month - 1]}`, x + 10 * dpr, y + 37 * dpr, 12 * dpr, '#fff');
   txt(`${SEASONS[seasonIdx()]}, Year ${clock.year}`, x + 10 * dpr, y + 52 * dpr, 11 * dpr, SEASON_COLORS[seasonIdx()]);
   const gy = y + h + 6 * dpr; ctx.fillStyle = 'rgba(14,24,38,.82)'; ctx.fillRect(x, gy, w, 26 * dpr); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.strokeRect(x, gy, w, 26 * dpr);
-  drawStar(x + 14 * dpr, gy + 13 * dpr, 7 * dpr, '#ffd75e'); txt(`${gold}${CURRENCY}${binTotal() + pendingGold ? `   (+${binTotal() + pendingGold} tomorrow)` : ''}`, x + 28 * dpr, gy + 13 * dpr, 12 * dpr, '#ffd75e', 'left', true);
+  drawStar(x + 14 * dpr, gy + 13 * dpr, 7 * dpr, '#ffd75e'); txt(`${gold}${CURRENCY}${net.wallet === 'individual' && net.role !== 'none' ? ' (yours)' : ''}${binTotal() + pendingGold ? `   (+${binTotal() + pendingGold} tomorrow)` : ''}`, x + 28 * dpr, gy + 13 * dpr, 12 * dpr, '#ffd75e', 'left', true);
+  if (net.role !== 'none') {
+    const ny2 = gy + 32 * dpr, sc = sleepCounts(), online = net.role === 'host' ? onlinePids().length : net.remote.size + 1;
+    ctx.fillStyle = 'rgba(14,24,38,.82)'; ctx.fillRect(x, ny2, w, 24 * dpr); ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.strokeRect(x, ny2, w, 24 * dpr);
+    const st = net.role === 'host' ? (net.state === 'open' ? `Code ${net.code}  ${online}/${MAX_PLAYERS}` : net.state === 'starting' ? 'Starting co-op...' : 'Co-op offline') : `Co-op ${net.code}  ${online}/${MAX_PLAYERS}`;
+    txt(st + (sc.ready > 0 ? `   zZ ${sc.ready}/${sc.total}` : ''), x + 10 * dpr, ny2 + 12 * dpr, 11 * dpr, net.state === 'offline' ? '#ff8a80' : '#9be89b', 'left', true);
+  }
 }
 
 // ---------- tools, resources, ground items ----------
@@ -643,13 +1039,13 @@ function findTarget(kind) {   // tree/rock on the tile the player is facing
   return null;
 }
 function breakObj(o) {
-  o.gone = true; o.rg = REGROW[o.k]; o.shake = 0;
+  o.gone = true; o.rg = REGROW[o.k]; o.shake = 0; netDirty('gone');
   const id = o.k === 'tree' ? 'wood' : 'stone', n = o.k === 'tree' ? 3 + Math.floor(Math.random() * 3) : 2 + Math.floor(Math.random() * 2);
-  for (let i = 0; i < n; i++) { const a = Math.random() * 6.283, r = 6 + Math.random() * 8; drops.push({ k: 'drop', id, n: 1, x: o.x * TILE + 8 + Math.cos(a) * r, y: o.y * TILE + 10 + Math.sin(a) * r * 0.6, age: 0, sy: 0 }); }
+  for (let i = 0; i < n; i++) { const a = Math.random() * 6.283, r = 6 + Math.random() * 8; addDrop({ k: 'drop', id, n: 1, x: o.x * TILE + 8 + Math.cos(a) * r, y: o.y * TILE + 10 + Math.sin(a) * r * 0.6, age: 0, sy: 0 }); }
 }
 function hitObj(o) {
   if (o.hp === undefined) o.hp = MAXHP[o.k];
-  o.hp -= instaBreak ? 99 : 1; o.shake = 0.25;
+  o.hp -= instaBreak ? 99 : 1; o.shake = 0.25; if (net.role === 'host') (net.dirty.hits = net.dirty.hits || []).push(o.i);
   if (o.hp <= 0) breakObj(o);
 }
 // ---- farming ----
@@ -685,24 +1081,27 @@ function resolveAction(it) {   // what would USE do right now?
   return none;
 }
 function consumeHeld() { const it = slots[active]; it.n -= 1; if (it.n <= 0) slots[active] = null; }
-function tillTile(tx, ty) { soil.set(ty * MW + tx, { rev: rev35(), water: false, fert: 0 }); }
+function tillTile(tx, ty) { soil.set(ty * MW + tx, { rev: rev35(), water: false, fert: 0 }); netDirty('soil'); }
+function worldWater(tx, ty) { const s = soilAt(tx, ty); if (!s || s.water) return false; s.water = true; netDirty('soil'); return true; }
 function waterTile(tx, ty) {
-  const s = soilAt(tx, ty); if (!s || s.water) return;
+  if (!soilAt(tx, ty) || soilAt(tx, ty).water) return;
   if (canWater <= 0) { toast('The watering can is empty. Refill it at water.'); return; }
-  s.water = true; canWater--;
+  if (worldWater(tx, ty)) canWater--;
 }
-function plantSeed(tx, ty, it) {
-  const id = SEED[it.id], def = CROPS[id];
-  if (!def.seasons.includes(seasonIdx())) { toast(`${def.name} can't be planted in ${SEASONS[seasonIdx()]}.`); return; }
-  soilAt(tx, ty).crop = { id, age: 0, withered: false }; consumeHeld();
+function worldPlant(tx, ty, seedId) {   // world side of planting; returns an error message or null
+  const id = SEED[seedId], def = CROPS[id];
+  if (!def.seasons.includes(seasonIdx())) return `${def.name} can't be planted in ${SEASONS[seasonIdx()]}.`;
+  soilAt(tx, ty).crop = { id, age: 0, withered: false }; netDirty('soil'); return null;
 }
-function fertilise(tx, ty, it) { const s = soilAt(tx, ty); if (s.fert) { toast('This soil is already fertilised.'); return; } s.fert = FERT[it.id]; consumeHeld(); }
+function plantSeed(tx, ty, it) { const msg = worldPlant(tx, ty, it.id); if (msg) toast(msg); else consumeHeld(); }
+function worldFert(tx, ty, itemId) { const s = soilAt(tx, ty); if (s.fert) return 'This soil is already fertilised.'; s.fert = FERT[itemId]; netDirty('soil'); return null; }
+function fertilise(tx, ty, it) { const msg = worldFert(tx, ty, it.id); if (msg) toast(msg); else consumeHeld(); }
 function rollQuality(t) { if (t <= 0) return 1; if (t >= 4) return 5; return t + 1 + (Math.random() < luck ? 1 : 0); }   // never worse than the tier below
-function clearCrop(tx, ty) { const s = soilAt(tx, ty); s.crop = null; s.fert = 0; s.rev = rev35(); }
+function clearCrop(tx, ty) { const s = soilAt(tx, ty); s.crop = null; s.fert = 0; s.rev = rev35(); netDirty('soil'); }
+function worldHarvest(tx, ty) { const s = soilAt(tx, ty), id = s.crop.id, q = rollQuality(s.fert); clearCrop(tx, ty); return { id, q }; }
 function harvestCrop(tx, ty) {
-  const s = soilAt(tx, ty), id = s.crop.id, q = rollQuality(s.fert);
-  if (addItem(id, 1, q) > 0) drops.push({ k: 'drop', id, q, n: 1, x: tx * TILE + 8, y: ty * TILE + 12, age: 0, sy: 0 });   // no room: left on the floor
-  clearCrop(tx, ty);
+  const r = worldHarvest(tx, ty);
+  if (addItem(r.id, 1, r.q) > 0) addDrop({ k: 'drop', id: r.id, q: r.q, n: 1, x: tx * TILE + 8, y: ty * TILE + 12, age: 0, sy: 0 });   // no room: left on the floor
 }
 function growFarm() {   // runs each new morning: wither out-of-season crops, grow watered ones, dry the soil, fade unplanted soil
   const si = seasonIdx();
@@ -716,7 +1115,15 @@ function growFarm() {   // runs each new morning: wither out-of-season crops, gr
     s.water = false;
   }
 }
-function payShipping() { const total = binTotal() + pendingGold; if (total > 0) { gold += total; toast(`Shipping bin: +${total}${CURRENCY}`); } binItems.length = 0; pendingGold = 0; binSel = -1; }   // the bin sells when the day changes
+function payShipping() {   // the bin sells when the day changes; with individual wallets each owner is paid
+  const per = {}; for (const b of binItems) { const o = b.owner || 'host'; per[o] = (per[o] || 0) + stackValue(b); }
+  const sum = Object.values(per).reduce((a, b) => a + b, 0) + pendingGold;
+  if (net.role === 'host' && net.wallet === 'individual') {
+    const mine = (per.host || 0) + pendingGold; if (mine > 0) { gold += mine; toast(`Shipping bin: +${mine}${CURRENCY}`); }
+    for (const [pid, v] of Object.entries(per)) if (pid !== 'host' && net.records[pid]) { net.records[pid].gold = (net.records[pid].gold || 0) + v; const pl = net.players.get(pid); if (pl && pl.online) net.tp.send(pl.cid, { t: 'paid', amount: v, gold: net.records[pid].gold }); }
+  } else if (sum > 0) { gold += sum; toast(`Shipping bin: +${sum}${CURRENCY}`); }
+  binItems.length = 0; pendingGold = 0; binSel = -1;
+}
 function soilInfo() {
   const p = facePoint(16), s = soilAt(p.tx, p.ty), c = s && s.crop;
   return `(${p.tx},${p.ty}) ` + (!s ? 'untilled' : `tilled${s.water ? ' wet' : ''} fert${s.fert}` + (c ? ` ${CROPS[c.id].name} ${c.age}/${CROPS[c.id].days}${c.withered ? ' WITHERED' : ''}` : ` revert ${s.rev}d`));
@@ -725,7 +1132,20 @@ function soilInfo() {
 function openBin() { cancelMenus(); invOpen = true; binOpen = true; }
 function closeBin() { dragReturn(); binOpen = false; invOpen = false; binSel = -1; }   // items stay in the bin until the day ends
 function binTotal() { let t = 0; for (const b of binItems) t += stackValue(b); return t; }
-function binAdd(h) { const ex = binItems.find(b => b.id === h.id && b.q === h.q); if (ex) ex.n += h.n; else binItems.push({ id: h.id, n: h.n, q: h.q }); }
+function binAdd(h) {   // put a stack (back) into the bin
+  if (net.role === 'guest') { const it = { id: h.id, n: h.n, q: h.q }; netReq('binadd', it, r => { if (!r.ok) { giveItem(it.id, it.n, it.q); if (r.msg) toast(r.msg); } }); return; }
+  const o = h.owner || 'host', ex = binItems.find(b => b.id === h.id && b.q === h.q && (b.owner || 'host') === o);
+  if (ex) ex.n += h.n; else binItems.push({ id: h.id, n: h.n, q: h.q, owner: o });
+}
+function binGuestTake(idx, half) {   // guests ask the host for a stack from the bin
+  drag.waitBin = true; drag.mode = 'binwait';
+  netReq('binget', { idx, half }, r => {
+    if (!r.ok) { toast(r.msg || 'Could not take that.'); drag.waitBin = false; if (drag.mode === 'binwait') { drag.mode = ''; drag.down = false; } return; }
+    const item = { id: r.id, n: r.n, q: r.q };
+    if (drag.down && drag.waitBin) { drag.held = item; drag.mode = half ? 'binsplit' : 'bin'; drag.waitBin = false; } else giveItem(item.id, item.n, item.q);
+  });
+}
+
 function binCellAt(x, y) { const r = binHit.find(c => x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h); return r ? r.idx : -1; }
 function placeFromBin(i) {   // a stack dragged out of the bin: only into an empty slot or onto the same item
   const h = drag.held; if (i < 0) { dragReturn(); return; }
@@ -736,10 +1156,12 @@ function placeFromBin(i) {   // a stack dragged out of the bin: only into an emp
   drag.held = null; drag.mode = ''; drag.down = false;
 }
 function shipHeld() {
-  const h = drag.held, same = b => b.id === h.id && (b.q | 0) === (h.q | 0), ex = binItems.find(same);
+  const h = drag.held;
   if (ITEMS[h.id].v == null) { toast("That can't be sold."); dragReturn(); return; }
+  if (net.role === 'guest') { const it = { id: h.id, n: h.n, q: h.q }; drag.held = null; drag.mode = ''; drag.down = false; netReq('binadd', it, r => { if (!r.ok) { giveItem(it.id, it.n, it.q); toast(r.msg || 'The bin is full.'); } }); return; }
+  const ex = binItems.find(b => b.id === h.id && b.q === h.q && (b.owner || 'host') === 'host');
   if (!ex && binItems.length >= 10) { toast('The bin is full.'); dragReturn(); return; }
-  if (ex) ex.n += h.n; else binItems.push({ id: h.id, n: h.n, q: h.q });
+  if (ex) ex.n += h.n; else binItems.push({ id: h.id, n: h.n, q: h.q, owner: 'host' });
   drag.held = null; drag.mode = ''; drag.down = false;
 }
 function returnBinItem(i) {
@@ -754,7 +1176,7 @@ function drawBin(bx, by0, bw, bh, size, gap, pad, hdr) {
   for (let i = 0; i < 10; i++) {
     const x = bx + pad + i * (size + gap), y = by0 + hdr, b = binItems[i] || null;
     drawSlot(-1, x, y, size, { item: b, sel: !!b && i === binSel });
-    if (b) binHit.push({ x, y, w: size, h: size, idx: i });
+    if (b) { binHit.push({ x, y, w: size, h: size, idx: i }); const ol = net.role !== 'none' ? ownerLook(b.owner || 'host') : null; if (ol) { ctx.fillStyle = lookColors(ol).shirt; ctx.fillRect(x + size - 9 * dpr, y + 2 * dpr, 7 * dpr, 7 * dpr); } }
   }
   txt(`Total: ${binTotal()}${CURRENCY}   |   take items back out any time today`, bx + pad, by0 + hdr + size + gap + 14 * dpr, 11 * dpr, '#9be89b', 'left', true);
 }
@@ -762,6 +1184,7 @@ function doAction() {   // use the held hotbar item on the tile in front
   const it = slots[active], a = resolveAction(it);
   if (a.kind === 'none') { if (it && TOOLS[it.id]) { actionCd = ACT_CD; swingT = SWING; } return; }
   actionCd = ACT_CD; if (a.swing) swingT = SWING;
+  if (net.role === 'guest') { guestAct(a, it); return; }
   switch (a.kind) {
     case 'hit': hitObj(a.o); break;
     case 'till': tillTile(a.tx, a.ty); break;
@@ -784,11 +1207,14 @@ function updateWorld(dt) {
     if (d.age < 0.35) continue;
     const dx = player.x - d.x, dy = (player.y - 4) - d.y, dist = Math.hypot(dx, dy);
     if (dist < 28 && dist > 0.1) { const m = Math.min(dist, 140 * dt); d.x += dx / dist * m; d.y += dy / dist * m; }
-    if (dist < 10) { const left = addItem(d.id, d.n, d.q); if (left <= 0) drops.splice(i, 1); else { d.n = left; d.age = -2; toast('Backpack full'); } }
+    if (dist < 10) {
+      if (net.role === 'guest') { if (!d.req) { d.req = true; netReq('pickup', { u: d.uid }, r => { d.req = false; if (r.ok) giveItem(r.id, r.n, r.q); }); } }
+      else { const left = addItem(d.id, d.n, d.q); if (left <= 0) { drops.splice(i, 1); netDirty('drops'); } else { d.n = left; d.age = -2; toast('Backpack full'); } }
+    }
   }
 }
-function regrowAll() { for (const o of World.objs) if (o.gone) { o.gone = false; o.hp = undefined; } }
-function resetMap() { regrowAll(); drops.length = 0; }
+function regrowAll() { for (const o of World.objs) if (o.gone) { o.gone = false; o.hp = undefined; } netDirty('gone'); }
+function resetMap() { regrowAll(); drops.length = 0; netDirty('drops'); }
 function drawTarget() {   // highlight the tile USE would act on (green = something will happen)
   if (paused || invOpen) return;
   const it = slots[active], a = resolveAction(it), usable = it && (TOOLS[it.id] || SEED[it.id] || FERT[it.id]);
@@ -953,7 +1379,7 @@ const by = (hy, size, f) => hy + size * f;
 function drawHUD() {
   const W = canvas.width, H = canvas.height, s = 44 * dpr, y = safe.t + 28 * dpr;
   const xD = W - safe.r - s - 12 * dpr, xP = xD - s - 8 * dpr;
-  if (devMode) btn(xD, y, s, s, 'DBG', () => { debug = !debug; }, { bg: debug ? 'rgba(77,255,136,.55)' : 'rgba(0,0,0,.4)', fs: 12 * dpr });
+  if (devMode && net.role !== 'guest') btn(xD, y, s, s, 'DBG', () => { debug = !debug; }, { bg: debug ? 'rgba(77,255,136,.55)' : 'rgba(0,0,0,.4)', fs: 12 * dpr });
   btn(xP, y, s, s, '', pauseGame, { bg: 'rgba(0,0,0,.4)' });
   ctx.fillStyle = '#fff'; ctx.fillRect(xP + s * 0.32, y + s * 0.27, s * 0.12, s * 0.46); ctx.fillRect(xP + s * 0.56, y + s * 0.27, s * 0.12, s * 0.46);
 
@@ -986,9 +1412,9 @@ function drawHUD() {
   txt(`${GAME} v${VERSION}`, W - safe.r - 12 * dpr, safe.t + 14 * dpr, 11 * dpr, 'rgba(255,255,255,.7)', 'right');
   drawClock();
   if (debug) {
-    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`, `facing ${soilInfo()}`];
-    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 112 * dpr, 330 * dpr, (lines.length * 15 + 8) * dpr);
-    lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (126 + i * 15) * dpr, 11 * dpr, '#fff'));
+    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`, `facing ${soilInfo()}`, `net ${net.role} ${net.state} peers ${net.players.size + net.remote.size} code ${net.code}`];
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 146 * dpr, 330 * dpr, (lines.length * 15 + 8) * dpr);
+    lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (160 + i * 15) * dpr, 11 * dpr, '#fff'));
   }
   if (hint > 0) { ctx.globalAlpha = Math.min(1, hint); txt('Touch and drag to move  |  WASD / arrows', W / 2, hy - (hot ? 32 : 14) * dpr, 12 * dpr, '#fff', 'center'); ctx.globalAlpha = 1; }
 }
@@ -1063,19 +1489,42 @@ function drawSettings(vx, vy, cw) {
   btn(vx, y, cw, bh, delArm === 'all' ? 'Tap again to delete ALL data' : 'Delete all data', () => { if (delArm === 'all') deleteAllData(); else delArm = 'all'; }, { bg: delArm === 'all' ? 'rgba(150,40,40,.95)' : undefined }); y += bh + 6 * dpr;
   txt('Removes every save and setting on this device.', vx, y + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.55)');
 }
+function rosterLines() {   // everyone in the session, for the pause menu
+  const L = [{ name: character.name + ' (you)', look: character.look, st: net.myReady ? 'ready to sleep' : '' }];
+  for (const r of net.remote.values()) L.push({ name: r.name || 'Player', look: r.pl.look, st: r.rdy ? 'ready to sleep' : '' });
+  return L;
+}
 function drawPause() {
   dim();
   if (pauseView !== 'main') { drawSubScreen(pauseView, () => openView('main')); return; }
-  const W = canvas.width, H = canvas.height, m = 12 * dpr, availW = W - safe.l - safe.r - 2 * m;
+  const W = canvas.width, H = canvas.height, m = 12 * dpr, availW = W - safe.l - safe.r - 2 * m, short = H < 520 * dpr, mp = net.role !== 'none';
+  const sc = sleepCounts();
+  const sleepLabel = !mp ? 'Sleep until morning (temp)' : (net.myReady ? `Ready to sleep ${sc.ready}/${sc.total} (tap to cancel)` : `Ready to sleep (${sc.ready}/${sc.total})`);
   const items = [['Resume', () => { paused = false; }, 'rgba(40,110,60,.95)'], ['Settings', () => openView('settings')], ['Changelog', () => openView('log')]];
-  if (devMode) items.push(['Dev Kit', () => openView('dev'), 'rgba(60,90,60,.9)']);
-  items.push(['Sleep until morning (temp)', sleepUntilMorning, 'rgba(50,60,120,.95)'], ['Save and exit to menu', exitToMenu, 'rgba(110,50,50,.95)']);
-  const pw = Math.min(availW, 360 * dpr), bh = 36 * dpr, g = 8 * dpr, ph = 50 * dpr + items.length * (bh + g) + 26 * dpr;
-  const px = (W - pw) / 2, py = Math.max(safe.t + 4 * dpr, (H - ph) / 2); let y = py + 46 * dpr;
+  if (devMode && net.role !== 'guest') items.push(['Dev Kit', () => openView('dev'), 'rgba(60,90,60,.9)']);
+  items.push([sleepLabel, sleepPressed, 'rgba(50,60,120,.95)'], [net.role === 'guest' ? 'Leave game' : 'Save and exit to menu', exitToMenu, 'rgba(110,50,50,.95)']);
+  const roster = mp ? rosterLines() : [];
+  const pw = Math.min(availW, 360 * dpr), bh = (short ? 30 : 36) * dpr, g = (short ? 6 : 8) * dpr, rh = 15 * dpr;
+  const ph = 46 * dpr + items.length * (bh + g) + (mp ? 22 * dpr + roster.length * rh : 0) + 24 * dpr;
+  const px = (W - pw) / 2, py = Math.max(safe.t + 4 * dpr, (H - ph) / 2); let y = py + 42 * dpr;
   panel(px, py, pw, ph);
-  txt('PAUSED', W / 2, py + 26 * dpr, 20 * dpr, '#fff', 'center', true);
+  txt('PAUSED', W / 2, py + 24 * dpr, 20 * dpr, '#fff', 'center', true);
   for (const [l, f, bg] of items) { btn(px + g, y, pw - 2 * g, bh, l, f, { bg }); y += bh + g; }
-  txt(`${GAME} v${VERSION}`, W / 2, y + 8 * dpr, 11 * dpr, 'rgba(255,255,255,.6)', 'center');
+  if (mp) {
+    txt(net.role === 'host' ? `Join code: ${net.code}   (${net.state === 'open' ? 'open' : net.state})` : `Co-op code: ${net.code}`, px + g + 2 * dpr, y + 8 * dpr, 12 * dpr, '#ffd75e', 'left', true); y += 22 * dpr;
+    for (const r of roster) { ctx.fillStyle = lookColors(r.look).shirt; ctx.fillRect(px + g + 2 * dpr, y + 2 * dpr, 9 * dpr, 9 * dpr); txt(r.name + (r.st ? `  -  ${r.st}` : ''), px + g + 16 * dpr, y + 7 * dpr, 11 * dpr, '#fff'); y += rh; }
+  } else txt(`${GAME} v${VERSION}`, W / 2, y + 8 * dpr, 11 * dpr, 'rgba(255,255,255,.6)', 'center');
+}
+function drawWaiting() {   // guests: the host went quiet; keep trying to reconnect
+  dim(); ui = [];
+  const W = canvas.width, H = canvas.height, pw = Math.min(W - safe.l - safe.r - 24 * dpr, 400 * dpr), px = (W - pw) / 2, ph = 200 * dpr, py = (H - ph) / 2;
+  panel(px, py, pw, ph);
+  txt(net.state === 'waiting' ? 'Waiting for the host...' : 'Connecting...', W / 2, py + 34 * dpr, 20 * dpr, '#fff', 'center', true);
+  const left = Math.max(0, Math.ceil(net.waitLeft));
+  txt('The host may have locked their screen or lost signal.', W / 2, py + 68 * dpr, 11 * dpr, '#cfd8e3', 'center');
+  txt('Trying to reconnect automatically', W / 2, py + 86 * dpr, 11 * dpr, '#cfd8e3', 'center');
+  if (net.state === 'waiting') txt(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`, W / 2, py + 120 * dpr, 24 * dpr, '#ffd75e', 'center', true);
+  btn(px + 20 * dpr, py + ph - 56 * dpr, pw - 40 * dpr, 40 * dpr, 'Leave game', () => leaveToHome('You left the game. Your progress is saved on the host - rejoin with the same code.'), { bg: 'rgba(110,50,50,.95)' });
 }
 
 // Dev kit: test tools (to be hidden before release). Buttons fire on release so scrolling the list won't trigger them.
@@ -1086,7 +1535,7 @@ function drawDev(vx, vy, cw, chh) {
   let cy = vy + clScroll;
   const o = { tap: true, fs: 13 * dpr }, half = (cw - g) / 2, third = (cw - 2 * g) / 3, sq = bh;
   const reg = () => { if (!(cy + bh / 2 > vy && cy + bh / 2 < vy + chh)) ui.pop(); };   // only tappable while visible
-  const B = (x, w, label, fn, extra = {}) => { btn(x, cy, w, bh, label, fn, { ...o, ...extra }); reg(); };
+  const B = (x, w, label, fn, extra = {}) => { btn(x, cy, w, bh, label, () => { fn(); netDirtyAll(); }, { ...o, ...extra }); reg(); };
   const stepper = (label, minus, plus) => { B(vx, sq, '-', minus); B(vx + cw - sq, sq, '+', plus); txt(label, vx + cw / 2, cy + bh / 2, 13 * dpr, '#fff', 'center', true); };
   B(vx, cw, `Debug overlay: ${debug ? 'ON' : 'OFF'}`, () => { debug = !debug; }, { bg: debug ? 'rgba(40,110,60,.95)' : undefined }); cy += bh + g;
   B(vx, half, 'Add test items', addTestItems); B(vx + half + g, half, 'Clear items', clearItems); cy += bh + g;
@@ -1123,7 +1572,13 @@ const nameInput = document.createElement('input');   // a real text box so phone
 nameInput.type = 'text'; nameInput.maxLength = 20; nameInput.placeholder = 'Character name'; nameInput.autocomplete = 'off'; nameInput.spellcheck = false;
 Object.assign(nameInput.style, { position: 'fixed', display: 'none', zIndex: '5', font: 'bold 18px monospace', padding: '0 10px', border: '2px solid rgba(255,255,255,.6)', background: 'rgba(14,24,38,.95)', color: '#fff', boxSizing: 'border-box', outline: 'none', borderRadius: '0' });
 document.body.appendChild(nameInput);
-const slotCache = { solo: [], multi: [] }; let latestSave = null, draft = { skin: 1, hair: 1, shirt: 0, pants: 0 };
+const codeInput = document.createElement('input');   // join code box
+codeInput.type = 'text'; codeInput.maxLength = 6; codeInput.placeholder = 'ABC123'; codeInput.autocomplete = 'off'; codeInput.spellcheck = false; codeInput.autocapitalize = 'characters';
+Object.assign(codeInput.style, { position: 'fixed', display: 'none', zIndex: '5', font: 'bold 24px monospace', letterSpacing: '6px', textTransform: 'uppercase', textAlign: 'center', padding: '0 10px', border: '2px solid rgba(255,255,255,.6)', background: 'rgba(14,24,38,.95)', color: '#fff', boxSizing: 'border-box', outline: 'none', borderRadius: '0' });
+document.body.appendChild(codeInput);
+function placeInput(el, x, y, w, h) { const st = el.style; st.display = 'block'; st.left = (x / dpr) + 'px'; st.top = (y / dpr) + 'px'; st.width = (w / dpr) + 'px'; st.height = (h / dpr) + 'px'; }
+function txtWrap(str, x, y, w, size, color) { ctx.font = `${Math.round(size)}px monospace`; wrap(str, w).forEach((l, i) => txt(l, x, y + i * size * 1.3, size, color)); }
+const slotCache = { solo: [], multi: [] }; let latestSave = null, draft = { skin: 1, hair: 1, shirt: 0, pants: 0, wallet: 'shared' };
 const previewPlayer = new Player(0, 0);
 function refreshSlots() {
   latestSave = null;
@@ -1132,24 +1587,26 @@ function refreshSlots() {
     for (let i = 1; i <= SLOTS_PER_MODE; i++) { const d = readSlot(mode, i); slotCache[mode].push(d); if (d && !d.bad && (!latestSave || (d.savedAt || 0) > latestSave.at)) latestSave = { mode, id: i, at: d.savedAt || 0 }; }
   }
 }
-function setScene(sc) { scene = sc; clScroll = 0; delArm = ''; if (sc === 'home' || sc === 'solo' || sc === 'multi') refreshSlots(); Input.reset(); }
+function setScene(sc) { scene = sc; clScroll = 0; delArm = ''; if (sc !== 'home') homeNote = ''; if (sc === 'home' || sc === 'solo' || sc === 'multi') refreshSlots(); Input.reset(); }
 function menuKey(code) {
   if (scene === 'title' && (code === 'Enter' || code === 'Space')) setScene('home');
-  else if (code === 'Escape') { if (scene === 'create') setScene(pendingSlot.mode); else if (scene !== 'title' && scene !== 'home') setScene('home'); }
+  else if (code === 'Escape') { if (scene === 'create') { if (pendingSlot.mode === 'join') { netSend({ t: 'bye' }); netStop(false); setScene('multi'); } else setScene(pendingSlot.mode); } else if (scene === 'join') { netStop(false); setScene('multi'); } else if (scene !== 'title' && scene !== 'home') setScene('home'); }
 }
 function continueGame() { if (latestSave) loadSlot(latestSave.mode, latestSave.id); }
 function openSlot(mode, id) {
   const d = slotCache[mode][id - 1];
-  if (!d) { pendingSlot = { mode, id }; draft = { skin: 1, hair: 1, shirt: 0, pants: 0 }; nameInput.value = ''; setScene('create'); }
+  if (!d) { pendingSlot = { mode, id }; draft = { skin: 1, hair: 1, shirt: 0, pants: 0, wallet: 'shared' }; nameInput.value = ''; setScene('create'); }
   else if (!d.bad) loadSlot(mode, id);
 }
 function confirmCreate() {
   const name = nameInput.value.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Farmer';
-  nameInput.blur(); startNewSave(pendingSlot.mode, pendingSlot.id, name, { ...draft });
+  nameInput.blur();
+  if (pendingSlot.mode === 'join') { net.status = 'Joining...'; netSend({ t: 'char', name, look: { skin: draft.skin, hair: draft.hair, shirt: draft.shirt, pants: draft.pants } }); return; }
+  startNewSave(pendingSlot.mode, pendingSlot.id, name, { skin: draft.skin, hair: draft.hair, shirt: draft.shirt, pants: draft.pants }, draft.wallet);
 }
 function slotInfo(d) {
   const c = d.clock || {}, mo = c.month || 12, mins = Math.floor((d.play || 0) / 60);
-  return { name: (d.char && d.char.name) || 'Farmer', date: `${SEASONS[Math.floor((mo - 1) / 3)]}, Year ${c.year || 0}  -  ${MONTH_NAMES[mo - 1]}, Day ${c.day || 26}`, time: `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`, gold: Math.floor(d.gold || 0) };
+  return { wallet: d.wallet, name: (d.char && d.char.name) || 'Farmer', date: `${SEASONS[Math.floor((mo - 1) / 3)]}, Year ${c.year || 0}  -  ${MONTH_NAMES[mo - 1]}, Day ${c.day || 26}`, time: `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`, gold: Math.floor(d.gold || 0) };
 }
 function drawBackdrop(time) {
   const W = canvas.width, H = canvas.height, t = IMG.title;
@@ -1184,6 +1641,7 @@ function drawHome() {
   items.push(['Single Player', () => setScene('solo')], ['Multiplayer', () => setScene('multi')], ['Settings', () => setScene('settings')]);
   let y = Math.min(Math.max(H * 0.42, safe.t + 130 * dpr), H - safe.b - 56 * dpr - items.length * (bh + g));
   for (const [l, f, bg] of items) { btn(x, y, bw, bh, l, f, { bg, fs: 16 * dpr }); y += bh + g; }
+  if (homeNote) txtWrap(homeNote, 20 * dpr, Math.max(safe.t + 14 * dpr, 12 * dpr), W - 40 * dpr, 12 * dpr, '#ffd75e');
   btn(W - safe.r - 12 * dpr - 108 * dpr, H - safe.b - 12 * dpr - 34 * dpr, 108 * dpr, 34 * dpr, 'Changelog', () => setScene('changelog'), { fs: 12 * dpr });
   txt(`${GAME} v${VERSION}`, safe.l + 12 * dpr, H - safe.b - 28 * dpr, 11 * dpr, 'rgba(255,255,255,.7)');
 }
@@ -1202,7 +1660,7 @@ function drawSlotList(mode) {
     txt(`Slot ${i + 1}`, px + 10 * dpr, y + 12 * dpr, 10 * dpr, 'rgba(255,255,255,.5)');
     if (!d) txt('Empty - tap to start a new farm', px + 10 * dpr, y + ch / 2 + 8 * dpr, 14 * dpr, '#9be89b', 'left', true);
     else if (d.bad) txt('Damaged save', px + 10 * dpr, y + ch / 2 + 8 * dpr, 14 * dpr, '#ff8a80', 'left', true);
-    else { const f = slotInfo(d); txt(f.name, px + 10 * dpr, y + 30 * dpr, 16 * dpr, '#ffd75e', 'left', true); txt(f.date, px + 10 * dpr, y + 48 * dpr, 11 * dpr, '#fff'); txt(`Play time ${f.time}     Gold ${f.gold}${CURRENCY}`, px + 10 * dpr, y + 64 * dpr, 11 * dpr, '#cfd8e3'); }
+    else { const f = slotInfo(d); txt(f.name, px + 10 * dpr, y + 30 * dpr, 16 * dpr, '#ffd75e', 'left', true); txt(f.date, px + 10 * dpr, y + 48 * dpr, 11 * dpr, '#fff'); txt(`Play time ${f.time}     Gold ${f.gold}${CURRENCY}${mode === 'multi' ? '     ' + (f.wallet === 'individual' ? 'Individual wallets' : 'Shared wallet') : ''}`, px + 10 * dpr, y + 64 * dpr, 11 * dpr, '#cfd8e3'); }
     if (d) {
       btn(px + pw - 92 * dpr, y + 8 * dpr, 84 * dpr, 28 * dpr, delArm === dk ? 'Sure?' : 'Delete', () => { if (delArm === dk) deleteSlot(mode, i + 1); else delArm = dk; }, { tap: true, fs: 11 * dpr, bg: delArm === dk ? 'rgba(150,40,40,.95)' : undefined });
       if (!vis) ui.pop();
@@ -1210,17 +1668,30 @@ function drawSlotList(mode) {
     if (!d || !d.bad) { ui.push({ x: px, y, w: pw, h: ch, tap: true, fn: () => openSlot(mode, i + 1) }); if (!vis) ui.pop(); }
   }
   ctx.restore();
-  if (mode === 'multi') { const jy = H - safe.b - 12 * dpr - 40 * dpr; ctx.fillStyle = 'rgba(60,70,80,.75)'; ctx.fillRect(px, jy, pw, 40 * dpr); txt("Join a friend's world  -  coming soon", W / 2, jy + 20 * dpr, 13 * dpr, 'rgba(255,255,255,.5)', 'center', true); }
+  if (mode === 'multi') { const jy = H - safe.b - 12 * dpr - 40 * dpr; btn(px, jy, pw, 40 * dpr, "Join a friend's world", () => { net.status = ''; net.state = 'idle'; codeInput.value = ''; setScene('join'); }, { bg: 'rgba(40,90,130,.95)', fs: 14 * dpr }); }
+}
+function drawJoin() {
+  dim();
+  const W = canvas.width, H = canvas.height, pw = Math.min(W - safe.l - safe.r - 24 * dpr, 440 * dpr), px = (W - pw) / 2, top = Math.max(safe.t + 16 * dpr, H * 0.12), ph = 290 * dpr;
+  panel(px, top, pw, ph);
+  txt("Join a friend's world", px + 14 * dpr, top + 24 * dpr, 17 * dpr, '#fff', 'left', true);
+  txt('Ask the host for the 6-character code.', px + 14 * dpr, top + 52 * dpr, 12 * dpr, '#cfd8e3');
+  placeInput(codeInput, px + 14 * dpr, top + 70 * dpr, pw - 28 * dpr, 46 * dpr);
+  const busy = net.state === 'connecting';
+  if (net.status) txtWrap(net.status, px + 14 * dpr, top + 138 * dpr, pw - 28 * dpr, 12 * dpr, net.state === 'failed' ? '#ff8a80' : '#ffd75e');
+  const bw = (pw - 28 * dpr - 8 * dpr) / 2, by1 = top + ph - 56 * dpr;
+  btn(px + 14 * dpr, by1, bw, 42 * dpr, 'Back', () => { codeInput.blur(); netStop(false); setScene('multi'); });
+  btn(px + 14 * dpr + bw + 8 * dpr, by1, bw, 42 * dpr, busy ? 'Connecting...' : 'Join', () => { if (!busy) { codeInput.blur(); netJoin(codeInput.value); } }, { bg: 'rgba(40,110,60,.95)', fs: 16 * dpr });
 }
 function drawCreate() {
   dim();
   const W = canvas.width, H = canvas.height, land = W / H > 1.25, pw = Math.min(W - safe.l - safe.r - 24 * dpr, land ? 720 * dpr : 440 * dpr), px = (W - pw) / 2, top = safe.t + 12 * dpr;
   panel(px, top, pw, H - safe.b - 12 * dpr - top);
-  txt('New character', px + 14 * dpr, top + 22 * dpr, 17 * dpr, '#fff', 'left', true);
+  txt(pendingSlot.mode === 'join' ? 'Create your character for this world' : 'New character', px + 14 * dpr, top + 22 * dpr, 17 * dpr, '#fff', 'left', true);
   const colL = px + 14 * dpr, leftW = land ? pw * 0.36 : pw - 28 * dpr, rightX = land ? px + pw * 0.36 + 28 * dpr : colL, rightW = land ? pw - pw * 0.36 - 42 * dpr : pw - 28 * dpr;
   const prevH = (land ? 130 : 140) * dpr, py0 = top + 40 * dpr;
   ctx.fillStyle = 'rgba(40,70,100,.55)'; ctx.fillRect(colL, py0, leftW, prevH);
-  Object.assign(character.look, draft);   // live preview uses the draft look
+  for (const k of Object.keys(LOOK_LEN)) character.look[k] = draft[k];   // live preview uses the draft look
   const sc = Math.max(3, Math.floor((prevH - 16 * dpr) / 22));
   ctx.setTransform(sc, 0, 0, sc, Math.round(colL + leftW / 2), Math.round(py0 + prevH - 10 * dpr));
   Object.assign(previewPlayer, { x: 0, y: 0, fx: 0, fy: 1, moving: false }); previewPlayer.draw(ctx);
@@ -1228,7 +1699,14 @@ function drawCreate() {
   const ny = py0 + prevH + 24 * dpr, nh = 38 * dpr;
   txt('Name', colL, ny - 10 * dpr, 12 * dpr, '#cfd8e3', 'left', true);
   const st = nameInput.style; st.display = 'block'; st.left = (colL / dpr) + 'px'; st.top = (ny / dpr) + 'px'; st.width = (leftW / dpr) + 'px'; st.height = (nh / dpr) + 'px';
-  let ry = land ? top + 40 * dpr : ny + nh + 14 * dpr;
+  let wExtra = 0;
+  if (pendingSlot.mode === 'multi') {
+    const wy = ny + nh + 14 * dpr, hw = (leftW - 6 * dpr) / 2; wExtra = 56 * dpr;
+    txt('Wallets (cannot be changed later)', colL, wy + 4 * dpr, 11 * dpr, '#cfd8e3', 'left', true);
+    btn(colL, wy + 14 * dpr, hw, 34 * dpr, 'Shared', () => { draft.wallet = 'shared'; }, { bg: draft.wallet === 'shared' ? 'rgba(40,110,60,.95)' : undefined, fs: 12 * dpr });
+    btn(colL + hw + 6 * dpr, wy + 14 * dpr, hw, 34 * dpr, 'Individual', () => { draft.wallet = 'individual'; }, { bg: draft.wallet === 'individual' ? 'rgba(40,110,60,.95)' : undefined, fs: 12 * dpr });
+  }
+  let ry = land ? top + 40 * dpr : ny + nh + 14 * dpr + wExtra;
   for (const [label, cols, key] of [['Skin tone', SKIN_TONES, 'skin'], ['Hair colour', HAIR_COLORS, 'hair'], ['Shirt colour', SHIRT_COLORS, 'shirt'], ['Trousers colour', PANTS_COLORS, 'pants']]) {
     txt(label, rightX, ry + 6 * dpr, 12 * dpr, '#cfd8e3', 'left', true);
     const n = cols.length, sw = Math.min(34 * dpr, (rightW - (n - 1) * 6 * dpr) / n);
@@ -1240,8 +1718,8 @@ function drawCreate() {
     ry += 16 * dpr + sw + 14 * dpr;
   }
   const bw = (pw - 28 * dpr - 8 * dpr) / 2, by1 = H - safe.b - 12 * dpr - 14 * dpr - 42 * dpr;
-  btn(px + 14 * dpr, by1, bw, 42 * dpr, 'Back', () => { nameInput.blur(); setScene(pendingSlot.mode); });
-  btn(px + 14 * dpr + bw + 8 * dpr, by1, bw, 42 * dpr, 'Start', confirmCreate, { bg: 'rgba(40,110,60,.95)', fs: 16 * dpr });
+  btn(px + 14 * dpr, by1, bw, 42 * dpr, 'Back', () => { nameInput.blur(); if (pendingSlot.mode === 'join') { netSend({ t: 'bye' }); netStop(false); setScene('multi'); } else setScene(pendingSlot.mode); });
+  btn(px + 14 * dpr + bw + 8 * dpr, by1, bw, 42 * dpr, pendingSlot.mode === 'join' ? 'Join' : 'Start', confirmCreate, { bg: 'rgba(40,110,60,.95)', fs: 16 * dpr });
 }
 function renderMenu(time) {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ui = []; ctx.imageSmoothingEnabled = false;
@@ -1250,17 +1728,19 @@ function renderMenu(time) {
   else if (scene === 'home') drawHome();
   else if (scene === 'solo' || scene === 'multi') drawSlotList(scene);
   else if (scene === 'create') drawCreate();
+  else if (scene === 'join') drawJoin();
   else { dim(); drawSubScreen(scene === 'settings' ? 'settings' : 'log', () => setScene('home')); }
   if (scene !== 'create') nameInput.style.display = 'none';
+  if (scene !== 'join') codeInput.style.display = 'none';
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 }
 
 // ---------- render ----------
-function drawHeld() {   // selected hotbar item shown in the player's hands (1 icon pixel = 1 world pixel)
-  const it = slots[active], ic = it && ICONS[it.id]; if (!ic) return;
-  const side = player.fx < 0 ? -1 : 1, bob = player.moving && Math.floor(player.anim * 8) % 2 ? 1 : 0;
-  const sw = swingT > 0 ? Math.sin((1 - swingT / SWING) * Math.PI) * 5 : 0, len = Math.hypot(player.fx, player.fy) || 1;
-  const hx = Math.round(player.x) + (player.fx === 0 ? 5 : side * 6) - 4 + Math.round(sw * player.fx / len), hy = Math.round(player.y) - 12 + bob + Math.round(sw * player.fy / len);
+function drawHeld(pl = player) {   // held item shown in a player's hands (1 icon pixel = 1 world pixel)
+  const loc = pl === player, it = loc ? slots[active] : (pl.heldId ? { id: pl.heldId } : null), ic = it && ICONS[it.id]; if (!ic) return;
+  const side = pl.fx < 0 ? -1 : 1, bob = pl.moving && Math.floor(pl.anim * 8) % 2 ? 1 : 0;
+  const sw = loc && swingT > 0 ? Math.sin((1 - swingT / SWING) * Math.PI) * 5 : 0, len = Math.hypot(pl.fx, pl.fy) || 1;
+  const hx = Math.round(pl.x) + (pl.fx === 0 ? 5 : side * 6) - 4 + Math.round(sw * pl.fx / len), hy = Math.round(pl.y) - 12 + bob + Math.round(sw * pl.fy / len);
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const ch = ic.m[r][c]; if (ch !== '.') { ctx.fillStyle = ic.p[ch]; ctx.fillRect(hx + c, hy + r, 1, 1); } }
 }
 
@@ -1279,9 +1759,10 @@ function render(time) {
   const list = [player];  // depth sort: drawn in order of bottom edge
   for (const o of World.objs) if (o.x + o.w + 2 >= x0 && o.x - 2 <= x1 && o.y + o.h + 4 >= y0 && o.y - 2 <= y1) list.push(o);
   for (const d of drops) list.push(d);
+  for (const r of net.remote.values()) list.push(r.pl);
   for (const [k, sl] of soil) if (sl.crop) { const tx = k % MW, ty = (k / MW) | 0; if (tx >= x0 - 1 && tx <= x1 + 1 && ty >= y0 - 1 && ty <= y1 + 1) list.push({ k: 'crop', tx, ty, crop: sl.crop, sy: (ty + 1) * TILE - 2 }); }
   list.sort((a, b) => a.sy - b.sy);
-  for (const e of list) { if (e === player) { player.draw(ctx); drawHeld(); } else if (e.k === 'drop') drawDrop(e); else if (e.k === 'crop') drawCrop(e); else drawObj(e); }
+  for (const e of list) { if (e === player || e instanceof Player) { e.draw(ctx); drawHeld(e); } else if (e.k === 'drop') drawDrop(e); else if (e.k === 'crop') drawCrop(e); else drawObj(e); }
   if (debug) drawDebugWorld();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0); ui = [];
@@ -1292,7 +1773,7 @@ function render(time) {
     ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.arc(j.ox, j.oy, R, 0, 7); ctx.stroke();
     ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.arc(j.x, j.y, R * 0.4, 0, 7); ctx.fill();
   }
-  if (paused) drawPause(); else if (invOpen) drawInventory(); else drawHUD();
+  if (net.role === 'guest' && net.state !== 'joined') drawWaiting(); else if (paused) drawPause(); else if (invOpen) drawInventory(); else drawHUD();
   if (fadeT > 0) { ctx.fillStyle = `rgba(0,0,0,${Math.min(1, fadeT / 1.2)})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 }
@@ -1301,12 +1782,14 @@ function render(time) {
 const STEP = 1 / 60; let last = performance.now(), acc = 0, saveT = 0;
 function frame(now) {
   const dtr = Math.min(0.25, (now - last) / 1000); last = now; acc += dtr;
-  if (scene !== 'play' || paused || invOpen) acc = 0;
+  if (scene !== 'play' || (net.role === 'none' && (paused || invOpen))) acc = 0;
   while (acc >= STEP) { update(STEP); acc -= STEP; }
+  if (net.role !== 'none') netUpdate(dtr);
   if (scene === 'play') { tickDrag(); hotTipT = Math.max(0, hotTipT - dtr); fadeT = Math.max(0, fadeT - dtr); if (!paused) { saveT += dtr; if (saveT >= 3) { saveT = 0; saveGame(); } } }
   render(now / 1000);
   frames++; if (now - fpsT >= 1000) { fps = frames; frames = 0; fpsT = now; }
   requestAnimationFrame(frame);
 }
+World.objs.forEach((o, i) => { o.i = i; });
 loadSettings(); migrateOldSave(); resize();
 requestAnimationFrame(frame);

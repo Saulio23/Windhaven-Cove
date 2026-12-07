@@ -17,7 +17,18 @@ Open `index.html` in a browser, or host this folder on GitHub Pages. On iPhone: 
 ## Files
 `index.html`, `game.js`, `style.css`, `manifest.json`, `README.md`, `assets/` (icons, and `assets/ui/title.png` + `logo.png`, placeholder title art: replace the files to change the art)
 
+## Co-op multiplayer (v0.4)
+- Home > Multiplayer > pick a slot: starts your world and hosts it. The pause menu shows the 6-character join code.
+- Friends: Home > Multiplayer > Join a friend's world > enter the code (first time: create a character for that world).
+- Up to 4 players. Free: GitHub Pages + PeerJS (loaded from a CDN only when you host or join). Everyone must be on the same game version (refresh the page if joining is refused).
+- Best results: host and guests on home Wi-Fi. Mobile data to mobile data can fail on some carriers.
+- If the host's screen locks, guests see a waiting screen for up to 3 minutes and reconnect automatically.
+
 ## Changelog
+### v0.4 - Co-op multiplayer
+- Host-run world, join codes, up to 4 players, shared or individual wallets, shared shipping bin
+- Sleep vote (day advances when all connected players are ready); time stops only when everyone is in a menu
+- Waiting-for-host screen with automatic reconnect (3 minute limit); keeps the screen awake while playing co-op
 ### v0.3 - Main menu and save slots
 - Title screen and Home screen (Continue, Single Player, Multiplayer, Settings, Changelog)
 - 5 solo and 5 multiplayer save slots, each an independent farm; every world has its own character (name, skin, hair, shirt, trousers)
