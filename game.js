@@ -92,73 +92,89 @@ const Input = (() => {
 })();
 
 // ===================== WORLD =====================
-const TILE = 16, MW = 48, MH = 36;
-const T = { DEEP: 0, SHALLOW: 1, SAND: 2, GRASS: 3, DIRT: 4 };
+// The world is a set of separate areas (maps, defined in maps.js). Only the current area is loaded into `World`;
+// each area owns its own tiles, objects, soil and drops, and you move between them through exits and doors.
+const TILE = 16;
+let MW = 48, MH = 36;   // size of the current area in tiles
+const T = { DEEP: 0, SHALLOW: 1, SAND: 2, GRASS: 3, DIRT: 4, FLOOR: 5, WALL: 6, STONE: 7, PATH: 8, PLANK: 9, HEDGE: 10, CLIFF: 11 };
+const SOLID_TILE = [1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1];   // which tile types block movement
+const TILE_NAMES = { deep: 0, shallow: 1, sand: 2, grass: 3, dirt: 4, floor: 5, wall: 6, stone: 7, path: 8, plank: 9, hedge: 10, cliff: 11 };
+let soil = new Map(), drops = [];   // dynamic state of the CURRENT area
+const AREAS = {}; let curArea = null;
 
-const World = (() => {
-  const tiles = new Uint8Array(MW * MH);
-  const objs = [];
-  const FARM = { x: 15, y: 12, w: 8, h: 6 };   // tilled dirt plot
-  const TOWN = { x: 25, y: 19, w: 7, h: 3 };   // future town plaza
-  const HOUSE = { x: 17, y: 9, w: 4, h: 2 };   // placeholder farmhouse footprint
-
-  const at = (x, y) => (x < 0 || y < 0 || x >= MW || y >= MH) ? T.DEEP : tiles[y * MW + x];
-
-  // terrain
-  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
-    const d = Math.hypot((x - 24) / 18, (y - 17) / 13) + Math.sin(x * 0.7) * 0.03 + Math.cos(y * 0.9) * 0.03;
-    let t = d < 0.78 ? T.GRASS : d < 0.9 ? T.SAND : d < 1 ? T.SHALLOW : T.DEEP;
-    const b = Math.hypot(x - 24, y - 29);               // the bay
-    if (b < 4) t = T.DEEP; else if (b < 5.5) t = T.SHALLOW; else if (b < 7 && t === T.GRASS) t = T.SAND;
-    const p = Math.hypot(x - 33, y - 12.5);             // pond
-    if (t === T.GRASS && p < 2.5) t = p < 1.3 ? T.DEEP : T.SHALLOW;
-    tiles[y * MW + x] = t;
+function buildArea(id, def) {
+  const w = def.w, h = def.h, tiles = new Uint8Array(w * h), objs = [], used = new Set();
+  let seed = (def.seed || 1) >>> 0; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  tiles.fill(TILE_NAMES[def.base || 'grass']);
+  const set = (x, y, t) => { if (x >= 0 && y >= 0 && x < w && y < h) tiles[y * w + x] = t; };
+  const get = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? T.DEEP : tiles[y * w + x];
+  for (const [k, tn, a, b, c, d] of def.ops || []) {
+    const t = TILE_NAMES[tn];
+    if (k === 'fill') { for (let y = b; y < b + d; y++) for (let x = a; x < a + c; x++) set(x, y, t); }
+    else if (k === 'ellipse') { for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (((x - a) / c) ** 2 + ((y - b) / d) ** 2 <= 1) set(x, y, t); }
+    else if (k === 'border') { for (let i = 0; i < a; i++) { for (let x = 0; x < w; x++) { set(x, i, t); set(x, h - 1 - i, t); } for (let y = 0; y < h; y++) { set(i, y, t); set(w - 1 - i, y, t); } } }
   }
-  const fill = (r, t) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) tiles[y * MW + x] = t; };
-  fill(FARM, T.DIRT); fill(TOWN, T.DIRT);
-
-  // spawn: first beach tile on the west side
-  let sx = 0; while (at(sx, 17) !== T.SAND && sx < MW) sx++;
-  const spawn = { x: sx * TILE + 8, y: 17 * TILE + 12 };
-
-  // objects
-  const used = new Set();
-  const add = (k, x, y, w = 1, h = 1, hb) => {
-    const o = { k, x, y, w, h, sy: (y + h) * TILE, hb: hb || { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE } };
-    objs.push(o);
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) used.add((x + i) + ',' + (y + j));
+  const exits = [], zones = [];
+  for (const e of def.exits || []) {
+    if (typeof e[0] === 'string') {   // edge exit: leaving through side n/s/w/e arrives on the opposite edge of the target, 2 tiles in
+      const [side, start, len, to, toStart, tn] = e, td = AREA_DEFS[to], t = TILE_NAMES[tn || 'path'];
+      for (let i = 0; i < len; i++) {
+        let x, y, at, face;
+        if (side === 'n') { x = start + i; y = 0; at = [toStart + i, td.h - 3]; face = [0, -1]; }
+        else if (side === 's') { x = start + i; y = h - 1; at = [toStart + i, 2]; face = [0, 1]; }
+        else if (side === 'w') { x = 0; y = start + i; at = [td.w - 3, toStart + i]; face = [-1, 0]; }
+        else { x = w - 1; y = start + i; at = [2, toStart + i]; face = [1, 0]; }
+        set(x, y, t); exits.push({ x, y, w: 1, h: 1, to, at, face }); zones.push([x - 3, y - 3, 7, 7]);
+      }
+    } else {   // door
+      const [x, y, rw, rh] = e.rect, t = TILE_NAMES[e.tile || 'path'];
+      for (let yy = y; yy < y + rh; yy++) for (let xx = x; xx < x + rw; xx++) set(xx, yy, t);
+      exits.push({ x, y, w: rw, h: rh, to: e.to, at: e.at, face: e.face }); zones.push([x - 3, y - 3, rw + 6, rh + 6]);
+    }
+  }
+  const add = (k, x, y, ow = 1, oh = 1, hb, extra) => {
+    objs.push({ k, x, y, w: ow, h: oh, sy: (y + oh) * TILE, hb: hb || { x: x * TILE, y: y * TILE, w: ow * TILE, h: oh * TILE }, ...extra });
+    for (let j = 0; j < oh; j++) for (let i = 0; i < ow; i++) used.add((x + i) + ',' + (y + j));
   };
   const addTree = (x, y) => add('tree', x, y, 1, 1, { x: x * TILE + 5, y: y * TILE + 8, w: 6, h: 8 });
-  add('house', HOUSE.x, HOUSE.y, HOUSE.w, HOUSE.h);
-  for (let x = FARM.x - 1; x <= FARM.x + FARM.w; x++) for (let y = FARM.y - 1; y <= FARM.y + FARM.h; y++) {
-    const edge = x === FARM.x - 1 || x === FARM.x + FARM.w || y === FARM.y - 1 || y === FARM.y + FARM.h;
-    if (edge && !(y === FARM.y + FARM.h && (x === 18 || x === 19))) add('fence', x, y);
+  const inR = (x, y, r) => x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+  const avoid = [...(def.avoid || []), ...zones, [def.spawn[0] - 3, def.spawn[1] - 3, 7, 7]];
+  for (const o of def.objects || []) {
+    const k = o[0];
+    if (k === 'tree') addTree(o[1], o[2]);
+    else if (k === 'rock') add('rock', o[1], o[2]);
+    else if (k === 'bld') add('bld', o[1], o[2], o[3], o[4], null, { color: o[5], label: o[6] });
+    else if (k === 'fenceRect') {
+      const [, x, y, fw, fh, gx, gw] = o;
+      for (let i = 0; i < fw; i++) { add('fence', x + i, y); if (!(gx !== undefined && x + i >= gx && x + i < gx + gw)) add('fence', x + i, y + fh - 1); }
+      for (let j = 1; j < fh - 1; j++) { add('fence', x, y + j); add('fence', x + fw - 1, y + j); }
+    } else if (k === 'scatter') {
+      const [, kind, count, rx, ry, rw, rh] = o, ok = kind === 'tree' ? [T.GRASS] : [T.GRASS, T.SAND, T.STONE];
+      for (let n = 0, c = 0; n < count * 40 && c < count; n++) {
+        const x = rx + Math.floor(rnd() * rw), y = ry + Math.floor(rnd() * rh);
+        if (!ok.includes(get(x, y)) || used.has(x + ',' + y) || avoid.some(r => inR(x, y, r))) continue;
+        kind === 'tree' ? addTree(x, y) : add('rock', x, y); c++;
+      }
+    } else add(k, o[1], o[2], o[3], o[4]);   // house, bin, bed, mine
   }
-  [[27, 8], [28, 8], [27, 9], [29, 9]].forEach(([x, y]) => addTree(x, y)); // overlap test cluster
-
-  let seed = 1234; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
-  const inRect = (x, y, r, m) => x >= r.x - m && x < r.x + r.w + m && y >= r.y - m && y < r.y + r.h + m;
-  const free = (x, y, grassOnly) => {
-    const t = at(x, y);
-    if (grassOnly ? t !== T.GRASS : (t !== T.GRASS && t !== T.SAND)) return false;
-    if (used.has(x + ',' + y) || inRect(x, y, FARM, 2) || inRect(x, y, TOWN, 1) || inRect(x, y, HOUSE, 2)) return false;
-    return Math.hypot(x - sx, y - 17) > 3;
-  };
-  for (let n = 0, c = 0; n < 600 && c < 45; n++) { const x = rnd() * MW | 0, y = rnd() * MH | 0; if (free(x, y, true)) { addTree(x, y); c++; } }
-  for (let n = 0, c = 0; n < 600 && c < 16; n++) { const x = rnd() * MW | 0, y = rnd() * MH | 0; if (free(x, y, false)) { add('rock', x, y); c++; } }
-
-  const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-  const hits = (bx, by, bw, bh) => {
+  objs.forEach((o, i) => { o.i = i; });
+  return { id, name: def.name, w, h, tiles, objs, exits, bg: def.bg || '#10304a', spawn: { x: def.spawn[0] * TILE + 8, y: def.spawn[1] * TILE + 12 }, spawnTile: { x: def.spawn[0], y: def.spawn[1] }, soil: new Map(), drops: [] };
+}
+const World = {
+  area: null, tiles: null, objs: [], spawn: { x: 0, y: 0 },
+  at(x, y) { return (x < 0 || y < 0 || x >= MW || y >= MH) ? T.DEEP : this.tiles[y * MW + x]; },
+  hits(bx, by, bw, bh) {   // does a box (in pixels) touch a solid tile or object?
     for (let ty = Math.floor(by / TILE); ty <= Math.floor((by + bh - 1) / TILE); ty++)
       for (let tx = Math.floor(bx / TILE); tx <= Math.floor((bx + bw - 1) / TILE); tx++)
-        if (at(tx, ty) <= T.SHALLOW) return true;
-    const r = { x: bx, y: by, w: bw, h: bh };
-    for (const o of objs) if (!o.gone && overlap(r, o.hb)) return true;
+        if (SOLID_TILE[this.at(tx, ty)]) return true;
+    for (const o of this.objs) if (!o.gone && bx < o.hb.x + o.hb.w && bx + bw > o.hb.x && by < o.hb.y + o.hb.h && by + bh > o.hb.y) return true;
     return false;
-  };
-
-  return { tiles, objs, at, hits, spawn, FARM, TOWN, HOUSE };
-})();
+  }
+};
+function useArea(a) { curArea = a; World.area = a; World.tiles = a.tiles; World.objs = a.objs; World.spawn = a.spawn; MW = a.w; MH = a.h; soil = a.soil; drops = a.drops; }
+function resetAreas() { for (const id of Object.keys(AREA_DEFS)) AREAS[id] = buildArea(id, AREA_DEFS[id]); useArea(AREAS[START_AREA]); }
+function withArea(id, fn) { const prev = curArea, a = AREAS[id]; if (!a || a === prev) return fn(); useArea(a); try { return fn(); } finally { useArea(prev); } }
+resetAreas();
 
 // ===================== PLAYER =====================
 const SPEED = 80; // pixels per second
@@ -195,10 +211,20 @@ class Player {
 
 
 // ===================== MAIN =====================
-const VERSION = '0.4', GAME = 'Windhaven Cove';
+const VERSION = '0.5', GAME = 'Windhaven Cove';
 
 // Add a new entry at the TOP for every release (shown in the pause menu)
 const CHANGELOG = [
+  { v: '0.5', t: 'Areas, the island map and connection fixes', c: [
+    'The world is now a set of separate areas that you walk between by stepping onto exits at the map edges, or through doors',
+    'New placeholder areas: South Beach (where you wash ashore), Farm, Farmhouse (with a bed), Windhaven Forest, Mountain, North-West Beach and the town of Windhaven Cove (with its bay)',
+    'Each area keeps its own crops, trees and drops; crops grow and trees regrow in every area when the day changes',
+    'Area name shown when you arrive; the Dev Kit can jump to any area; the debug overlay shows the current area and exit zones',
+    'Co-op: players can be in different areas; you only see the players in your area, and each area is synced when you enter it',
+    'Co-op connection: a Reconnecting banner lets guests keep walking while the host is away (full waiting screen after 20 seconds), much faster reconnects, and a PC host keeps the world running while its tab is hidden',
+    'Connection log and link information (direct or relay, ping, drops) with a Copy button in Settings; optional netconfig.json for extra relay servers',
+    'Use the bed in the farmhouse to sleep (or ready up for the night in co-op)',
+    'Saves from v0.4 keep your inventory, gold and character; farmland and trees are reset because the map changed'] },
   { v: '0.4', t: 'Co-op multiplayer', c: [
     'Up to 4 players: host a multiplayer world and friends join with a 6-character code (free PeerJS connection, no accounts)',
     'Host-run world: crops, trees, drops, the clock and the shipping bin are shared; everyone has their own character and inventory',
@@ -274,7 +300,6 @@ const ZOOMS = [-1, 0, 1, 2]; let zoomIdx = 1;
 try { const z = parseInt(localStorage.getItem('wc_zoom')); if (z >= 0 && z < ZOOMS.length) zoomIdx = z; } catch (e) {}
 const cam = { x: 0, y: 0 };
 const player = new Player(World.spawn.x, World.spawn.y);
-World.objs.push({ k: 'bin', x: 22, y: 9, w: 2, h: 1, sy: 10 * TILE, hb: { x: 22 * TILE, y: 9 * TILE + 4, w: 2 * TILE, h: 12 } });   // placeholder shipping bin (appended last so saved tree/rock indexes stay valid)
 
 // ---------- block page zoom / scroll gestures (iPhone Safari) ----------
 ['gesturestart', 'gesturechange', 'gestureend', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault()));
@@ -357,11 +382,9 @@ const ICONS = {
   fish: { p: { f: '#7fd0e6', e: '#111111' }, m: ['........', '...ff..f', '.fffffff', 'fefffff.', '.fffffff', '...ff..f', '........', '........'] }
 };
 const MAXSLOTS = 40, HOTBAR = 10, HOLD_MS = 450;
-const drops = [];   // items lying on the ground
 const DAY_START = 360, DAY_END = 1560;   // 6:00 AM to 2:00 AM, in game minutes (1 game minute = 1 real second at 1x)
 const clock = { year: 0, month: 12, day: 26, min: DAY_START };   // new game: Year 0, last month of winter, day 26
 const CAN_CAP = [25, 40, 60, 85, 120];           // watering can capacity (tiles per fill) by tier
-const soil = new Map();                           // tilled tiles: key = y * MW + x -> { rev, water, fert, crop }
 let gold = 0, pendingGold = 0, canTier = 0, canWater = CAN_CAP[0];
 let binOpen = false, binRect = null, binHit = [], binSel = -1; const binItems = [];   // shipping bin menu state
 function fixId(id) { return id === 'seeds' ? 'turnip_seeds' : id; }
@@ -462,7 +485,7 @@ Input.onRelease = (x, y) => {
 };
 
 // ---- save / load ----
-const OLD_SAVE_KEY = 'windhaven_cove_save', SETTINGS_KEY = 'wc_settings', SAVE_VER = 3, SLOTS_PER_MODE = 5;
+const OLD_SAVE_KEY = 'windhaven_cove_save', SETTINGS_KEY = 'wc_settings', SAVE_VER = 4, SLOTS_PER_MODE = 5;
 const slotKey = (mode, id) => `wc_save_${mode}_${id}`;
 let scene = 'title', currentSave = null, playSeconds = 0, devMode = true, delArm = '', pendingSlot = null, homeNote = '';
 const character = { name: 'Farmer', look: { skin: 1, hair: 1, shirt: 0, pants: 0 } };   // one per world; look is a plain object so it can grow and be copied later
@@ -481,13 +504,13 @@ function loadSettings() {   // device-wide settings (not part of any save)
 }
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ zoomIdx, devMode })); } catch (e) {} }
 function buildSaveData(rec) {   // rec = a guest's record (for the welcome message); omitted = the local player
-  const me = rec ? { char: rec.char, slots: rec.slots, tier: rec.tier, active: rec.active, can: rec.can, x: rec.x, y: rec.y, gold: net.wallet === 'individual' ? rec.gold : gold }
-    : { char: { name: character.name, look: { ...character.look } }, slots, tier, active, can: { w: canWater, t: canTier }, x: Math.round(player.x), y: Math.round(player.y), gold };
+  const me = rec ? { char: rec.char, slots: rec.slots, tier: rec.tier, active: rec.active, can: rec.can, x: rec.x, y: rec.y, area: rec.area, gold: net.wallet === 'individual' ? rec.gold : gold }
+    : { char: { name: character.name, look: { ...character.look } }, slots, tier, active, can: { w: canWater, t: canTier }, x: Math.round(player.x), y: Math.round(player.y), area: curArea.id, gold };
   return {
     sv: SAVE_VER, v: VERSION, mode: currentSave ? currentSave.mode : 'multi', savedAt: Date.now(), play: Math.floor(playSeconds),
     char: me.char, slots: me.slots, tier: me.tier, active: me.active, x: me.x, y: me.y, can: me.can, gold: me.gold, pendingGold,
     clock: { ...clock }, bin: binItems.map(b => ({ id: b.id, n: b.n, q: b.q, o: b.owner })),
-    soil: soilArr(), gone: goneArr(), drops: dropsArr(), code: net.code, wallet: net.wallet };
+    area: me.area, areas: areasData(rec ? [rec.area] : null), code: net.code, wallet: net.wallet };
 }
 function saveGame() {   // writes the current slot (each farm is independent)
   if (!currentSave) return;
@@ -514,17 +537,18 @@ function applySave(d) {   // d = parsed save data; missing/invalid fields keep t
     if (Number.isFinite(d.gold)) gold = Math.max(0, Math.floor(d.gold));
     if (Number.isFinite(d.pendingGold)) pendingGold = Math.max(0, Math.floor(d.pendingGold));
     if (d.can && Number.isInteger(d.can.t) && d.can.t >= 0 && d.can.t < CAN_CAP.length) { canTier = d.can.t; canWater = Math.max(0, Math.min(CAN_CAP[canTier], Math.floor(d.can.w) || 0)); }
-    if (Array.isArray(d.soil)) for (const e of d.soil.slice(0, 4000)) {
-      const k = e && e[0], v = e && e[1];
-      if (Number.isInteger(k) && k >= 0 && k < MW * MH && v) {
-        const sv = { rev: Math.max(1, Math.min(5, v.rev | 0 || 3)), water: !!v.water, fert: Math.max(0, Math.min(4, v.fert | 0)) };
-        if (v.crop && ITEMS[v.crop.id] && ITEMS[v.crop.id].quality) sv.crop = { id: v.crop.id, age: Math.max(0, v.crop.age | 0), withered: !!v.crop.withered };
-        soil.set(k, sv);
-      }
+    if (d.areas && typeof d.areas === 'object') for (const id of Object.keys(d.areas)) {
+      const ad = d.areas[id]; if (!AREAS[id] || !ad || typeof ad !== 'object') continue;
+      withArea(id, () => {
+        if (Array.isArray(ad.soil)) soilFromArr(ad.soil);
+        if (Array.isArray(ad.gone)) goneFromArr(ad.gone.filter(g => Array.isArray(g) && Number.isFinite(g[1])).map(g => [g[0], Math.max(1, Math.min(5, g[1]))]));
+        if (Array.isArray(ad.drops)) dropsLoad(ad.drops);
+      });
     }
-    if (Array.isArray(d.gone)) for (const g of d.gone) { const o = Array.isArray(g) && World.objs[g[0]]; if (o && (o.k === 'tree' || o.k === 'rock') && Number.isFinite(g[1])) { o.gone = true; o.rg = Math.max(1, Math.min(5, g[1])); } }
-    if (Array.isArray(d.drops)) for (const q of d.drops.slice(0, 200)) { const qid = q && fixId(q.id); if (q && ITEMS[qid] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: qid, n: Math.min(q.n, ITEMS[qid].max), q: ITEMS[qid].quality ? Math.max(1, Math.min(5, q.q | 0 || 1)) : undefined, x: q.x, y: q.y, age: 1, sy: q.y, uid: ++net.dropSeq }); }
-    if (Number.isFinite(d.x) && Number.isFinite(d.y) && !World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; }
+    if (d.area && AREAS[d.area] && Number.isFinite(d.x) && Number.isFinite(d.y)) {   // older saves (before areas) keep the new-world spawn
+      useArea(AREAS[d.area]);
+      if (!World.hits(d.x - 5, d.y - 6, 10, 6)) { player.x = d.x; player.y = d.y; } else { player.x = World.spawn.x; player.y = World.spawn.y; }
+    }
   } catch (e) {}
 }
 function teleport(x, y) {
@@ -533,7 +557,7 @@ function teleport(x, y) {
 }
 function newWorldState() {   // a completely fresh world (clock, map, farm, inventory, gold)
   slots.fill(null); tier = 0; active = 0; selSlot = -1; speedMul = 1; hotTipT = 0; luck = 0.25;
-  resetMap(); regrowMul = 1; instaBreak = false; soil.clear(); gold = 0; pendingGold = 0; canTier = 0; canWater = CAN_CAP[0];
+  resetAreas(); regrowMul = 1; instaBreak = false; gold = 0; pendingGold = 0; canTier = 0; canWater = CAN_CAP[0];
   binItems.length = 0; binOpen = false; binSel = -1; invOpen = false; paused = false; fadeT = 0; playSeconds = 0;
   net.code = ''; net.wallet = 'shared'; net.records = {}; net.sleepReady.clear(); net.myReady = false;
   Object.assign(clock, { year: 0, month: 12, day: 26, min: DAY_START }); timeSpeed = 1; timeFrozen = false; lateNotified = false;
@@ -541,7 +565,7 @@ function newWorldState() {   // a completely fresh world (clock, map, farm, inve
 }
 function resetGame() { const c = net.code, w = net.wallet, r = net.records; newWorldState(); net.code = c; net.wallet = w; net.records = r; netDirtyAll(); saveGame(); }   // dev kit: restart this farm (keeps the character)
 function readSlot(mode, id) { try { const raw = localStorage.getItem(slotKey(mode, id)); if (!raw) return null; const d = JSON.parse(raw); return (d && typeof d === 'object') ? d : { bad: true }; } catch (e) { return { bad: true }; } }
-function enterPlay(mode, id) { currentSave = { mode, id }; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; if (!devMode) debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; codeInput.style.display = 'none'; if (mode === 'multi') netHostStart(); else netStop(false); }
+function enterPlay(mode, id) { currentSave = { mode, id }; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; if (!devMode) debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; codeInput.style.display = 'none'; areaTitle = { text: curArea.name, t: 2.6 }; if (mode === 'multi') netHostStart(); else netStop(false); }
 function loadSlot(mode, id) { const d = readSlot(mode, id); if (!d || d.bad) return false; newWorldState(); applySave(d); enterPlay(mode, id); return true; }
 function startNewSave(mode, id, name, look, wallet) { newWorldState(); character.name = name; Object.assign(character.look, look); if (mode === 'multi') { net.wallet = wallet === 'individual' ? 'individual' : 'shared'; net.code = genCode(); } enterPlay(mode, id); saveGame(); }
 function exitToMenu() { if (net.role === 'guest') netSend(statePacket()); saveGame(); netStop(true); currentSave = null; paused = false; invOpen = false; binOpen = false; Input.reset(); setScene('home'); }
@@ -567,9 +591,10 @@ const PEERJS_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js
 const net = {
   role: 'none', state: 'idle', code: '', wallet: 'shared', pid: 'host', tp: null, t: 0, status: '', waitLeft: 0, hostCid: null, lastHost: 0, connT: 0,
   players: new Map(), cidToPid: new Map(), remote: new Map(), records: {}, dirty: {}, tPos: 0, tFlush: 0, tClock: 0, tPing: 0, tState: 0, tRetry: 0, hostRetry: null,
-  sleepReady: new Set(), sleepInfo: { ready: 0, total: 1 }, myReady: false, dropSeq: 0, reqSeq: 0, pending: new Map(), hasState: false, menuSent: false, binSig: '', goldSig: null
+  log: [], diag: { type: '', rtt: null, drops: 0 }, tStat: 0, waitT: 0, overlay: false, copyNote: '', sleepReady: new Set(), sleepInfo: { ready: 0, total: 1 }, myReady: false, dropSeq: 0, reqSeq: 0, pending: new Map(), hasState: false, menuSent: false, binSig: '', goldSig: null
 };
-let wakeLock = null;
+let wakeLock = null, bgWorker = null;
+function netLog(m) { net.log.push({ t: new Date().toTimeString().slice(0, 8), m: String(m) }); if (net.log.length > 300) net.log.shift(); }
 const myPid = () => net.role === 'guest' ? net.pid : 'host';
 function genCode() { return Array.from({ length: 6 }, () => CODE_CHARS[Math.random() * CODE_CHARS.length | 0]).join(''); }
 function devPid() { try { let p = localStorage.getItem('wc_pid'); if (!p) { p = Array.from({ length: 12 }, () => CODE_CHARS[Math.random() * 32 | 0]).join(''); localStorage.setItem('wc_pid', p); } return p; } catch (e) { return 'p' + (Math.random() * 1e9 | 0); } }
@@ -582,8 +607,9 @@ function cleanSlots(arr) {
 function cleanRecord(r) {
   if (!r || !r.char) return null;
   const t = Number.isInteger(r.tier) ? Math.max(0, Math.min(3, r.tier)) : 0, ct = r.can && Number.isInteger(r.can.t) ? Math.max(0, Math.min(CAN_CAP.length - 1, r.can.t)) : 0;
+  const sp = AREAS[START_AREA].spawn, ok = !!(r.area && AREAS[r.area]) && Number.isFinite(r.x) && Number.isFinite(r.y);
   return { char: { name: String(r.char.name || 'Farmer').slice(0, 20), look: cleanLook(r.char.look) }, slots: cleanSlots(r.slots), tier: t, active: Number.isInteger(r.active) ? Math.max(0, Math.min(HOTBAR - 1, r.active)) : 0,
-    can: { w: Math.max(0, Math.min(CAN_CAP[ct], Math.floor(r.can && r.can.w) || 0)), t: ct }, gold: Math.max(0, Math.floor(r.gold) || 0), x: Number.isFinite(r.x) ? r.x : World.spawn.x, y: Number.isFinite(r.y) ? r.y : World.spawn.y };
+    can: { w: Math.max(0, Math.min(CAN_CAP[ct], Math.floor(r.can && r.can.w) || 0)), t: ct }, gold: Math.max(0, Math.floor(r.gold) || 0), area: ok ? r.area : START_AREA, x: ok ? r.x : sp.x, y: ok ? r.y : sp.y };
 }
 // ---- world (de)serialisation shared by saves and network messages ----
 function soilArr() { return [...soil].map(([k, v]) => [k, { rev: v.rev, water: v.water ? 1 : 0, fert: v.fert || 0, crop: v.crop ? { id: v.crop.id, age: v.crop.age, withered: v.crop.withered ? 1 : 0 } : null }]); }
@@ -607,22 +633,44 @@ function dropsMerge(list) {
   for (const e of list.slice(0, 300)) { if (!e || !ITEMS[e.id]) continue; keep.add(e.u); if (!have.has(e.u)) drops.push({ k: 'drop', uid: e.u, id: e.id, n: e.n, q: e.q, x: e.x, y: e.y, age: 1, sy: e.y }); else have.get(e.u).n = e.n; }
   for (let i = drops.length - 1; i >= 0; i--) if (!keep.has(drops[i].uid)) drops.splice(i, 1);
 }
-function netDirty(k) { if (net.role === 'host') net.dirty[k] = true; }
-function netDirtyAll() { if (net.role === 'host') Object.assign(net.dirty, { soil: 1, gone: 1, drops: 1, bin: 1, clock: 1, gold: 1, sleep: 1 }); }
+function dropsLoad(list) { drops.length = 0; for (const q of list.slice(0, 300)) { const qid = q && fixId(q.id); if (q && ITEMS[qid] && Number.isInteger(q.n) && q.n >= 1 && Number.isFinite(q.x) && Number.isFinite(q.y)) drops.push({ k: 'drop', id: qid, n: Math.min(q.n, ITEMS[qid].max), q: ITEMS[qid].quality ? Math.max(1, Math.min(5, q.q | 0 || 1)) : undefined, x: q.x, y: q.y, age: 1, sy: q.y, uid: ++net.dropSeq }); } }
+function areasData(ids) { const out = {}; for (const id of (ids || Object.keys(AREAS))) out[id] = withArea(id, () => ({ soil: soilArr(), gone: goneArr(), drops: dropsArr() })); return out; }
+function netDirty(k) {   // mark something the host must broadcast; soil/gone/drops belong to the area being edited
+  if (net.role !== 'host') return;
+  if (k === 'soil' || k === 'gone' || k === 'drops') { const a = net.dirty.areas || (net.dirty.areas = {}); (a[curArea.id] || (a[curArea.id] = {}))[k] = true; } else net.dirty[k] = true;
+}
+function netHit(i) { const a = net.dirty.areas || (net.dirty.areas = {}), d = a[curArea.id] || (a[curArea.id] = {}); (d.hits || (d.hits = [])).push(i); }
+function netDirtyAll() {
+  if (net.role !== 'host') return;
+  Object.assign(net.dirty, { bin: 1, clock: 1, gold: 1, sleep: 1 }); net.dirty.areas = {};
+  for (const id of Object.keys(AREAS)) net.dirty.areas[id] = { soil: 1, gone: 1, drops: 1 };
+}
 // ---- transport (PeerJS). Tests swap this for an in-memory transport via WC_TEST_TRANSPORT ----
+const DEFAULT_ICE = [   // free public servers (STUN to find a direct path, TURN as a relay of last resort)
+  { urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, { urls: 'stun:global.stun.twilio.com:3478' },
+  { urls: 'turn:eu-0.turn.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }, { urls: 'turn:us-0.turn.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
+];
 class PeerTransport {
-  constructor() { this.peer = null; this.conns = new Map(); this.h = {}; this.dead = false; }
+  constructor() { this.peer = null; this.conns = new Map(); this.h = {}; this.dead = false; this.ice = DEFAULT_ICE.slice(); }
   on(h) { this.h = h; }
   load() {
     return new Promise((res, rej) => {
       if (typeof Peer !== 'undefined') return res();
       const sc = document.createElement('script'); sc.src = PEERJS_URL; sc.onload = res; sc.onerror = () => rej(new Error('load-failed')); document.head.appendChild(sc);
-    });
+    }).then(() => this.loadCfg());
   }
+  loadCfg() {   // optional netconfig.json: extra ice servers, or a turnApi URL that returns a list of them
+    const get = url => Promise.race([fetch(url, { cache: 'no-store' }).then(r => r.json()), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))]);
+    return get('netconfig.json').then(cfg => {
+      if (cfg && Array.isArray(cfg.iceServers)) this.ice = this.ice.concat(cfg.iceServers);
+      if (cfg && cfg.turnApi) return get(cfg.turnApi).then(list => { if (Array.isArray(list)) this.ice = this.ice.concat(list); }).catch(() => {});
+    }).catch(() => {});
+  }
+  opts() { return { config: { iceServers: this.ice } }; }
   host(id) {
     this.load().then(() => {
       if (this.dead) return;
-      const p = this.peer = new Peer(id);
+      const p = this.peer = new Peer(id, this.opts());
       p.on('open', () => this.h.ready && this.h.ready());
       p.on('connection', c => this.attach(c));
       p.on('error', e => this.h.error && this.h.error(e && e.type ? e.type : String(e)));
@@ -632,16 +680,30 @@ class PeerTransport {
   join(hostId) {
     this.load().then(() => {
       if (this.dead) return;
-      const p = this.peer = new Peer();
+      const p = this.peer = new Peer(undefined, this.opts());
       p.on('open', () => this.attach(p.connect(hostId, { reliable: true, serialization: 'json' })));
       p.on('error', e => this.h.error && this.h.error(e && e.type ? e.type : String(e)));
     }).catch(e => this.h.error && this.h.error(e.message || 'load-failed'));
   }
+  rejoin(hostId) {   // reconnect reusing the existing signalling connection (much faster than starting over)
+    const old = [...this.conns.values()]; this.conns.clear(); for (const c of old) { try { c.close(); } catch (e) {} }
+    if (this.peer && !this.peer.destroyed && !this.peer.disconnected && this.peer.open) { try { this.attach(this.peer.connect(hostId, { reliable: true, serialization: 'json' })); return; } catch (e) {} }
+    try { this.peer && this.peer.destroy(); } catch (e) {} this.peer = null; this.join(hostId);
+  }
   attach(c) {
-    c.on('open', () => { this.conns.set(c.peer, c); this.h.open && this.h.open(c.peer); });
+    c.on('open', () => { this.conns.set(c.peer, c); this.watch(c); this.h.open && this.h.open(c.peer); });
     c.on('data', d => this.h.data && this.h.data(c.peer, d));
-    c.on('close', () => { if (this.conns.get(c.peer) === c) this.conns.delete(c.peer); this.h.close && this.h.close(c.peer); });
-    c.on('error', () => {});
+    c.on('close', () => { const cur = this.conns.get(c.peer); if (cur && cur !== c) return; if (cur === c) this.conns.delete(c.peer); this.h.close && this.h.close(c.peer); });
+    c.on('error', e => this.h.log && this.h.log('data connection error: ' + ((e && e.type) || e)));
+  }
+  watch(c) { try { const pc = c.peerConnection; if (pc) pc.addEventListener('iceconnectionstatechange', () => this.h.log && this.h.log('ICE ' + c.peer.slice(-6) + ': ' + pc.iceConnectionState)); } catch (e) {} }
+  async stats(cid) {   // is this connection direct or going through a relay, and how fast is it?
+    const c = this.conns.get(cid), pc = c && c.peerConnection; if (!pc) return null;
+    const rep = await pc.getStats(), by = {}; let pair = null;
+    rep.forEach(r => { by[r.id] = r; if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && (!pair || r.nominated)) pair = r; });
+    if (!pair) return null;
+    const lc = by[pair.localCandidateId], rc = by[pair.remoteCandidateId], ty = [lc && lc.candidateType, rc && rc.candidateType];
+    return { type: ty.includes('relay') ? 'relay' : ty.every(t => t === 'host') ? 'local' : 'direct', rtt: pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null };
   }
   send(cid, m) { const c = this.conns.get(cid); if (c && c.open) { try { c.send(m); } catch (e) {} } }
   closeConn(cid) { const c = this.conns.get(cid); if (c) { try { c.close(); } catch (e) {} this.conns.delete(cid); } }
@@ -655,11 +717,19 @@ async function netWake(on) {   // ask the phone to keep the screen awake while p
 }
 function netBroadcast(m) { if (net.role !== 'host' || !net.tp) return; for (const pl of net.players.values()) if (pl.online) net.tp.send(pl.cid, m); }
 function netSend(m) { if (net.role === 'guest' && net.tp && net.hostCid) net.tp.send(net.hostCid, m); }
-function netReq(op, data, cb) { if (net.state !== 'joined') { toast('Not connected to the host.'); return; } const rid = ++net.reqSeq; net.pending.set(rid, cb || (() => {})); netSend({ t: 'req', rid, op, ...data }); }
+function netReq(op, data, cb) { if (net.state !== 'joined') { toast('Waiting for the host...'); return; } const rid = ++net.reqSeq; net.pending.set(rid, cb || (() => {})); netSend({ t: 'req', rid, op, ...data }); }
+function bgStart() {   // keep the world and connection ticking when the tab is hidden (desktop browsers; phones freeze apps)
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || bgWorker) return;
+  try {
+    bgWorker = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(1)},100)'], { type: 'text/javascript' })));
+    bgWorker.onmessage = () => { if (document.hidden && net.role !== 'none') simulate(0.1); };
+  } catch (e) { bgWorker = null; }
+}
+function bgStop() { if (bgWorker) { try { bgWorker.terminate(); } catch (e) {} bgWorker = null; } }
 function netStop(notify) {
   const tp = net.tp;
   if (tp) { if (notify && net.role === 'host') netBroadcast({ t: 'end' }); if (notify && net.role === 'guest') netSend({ t: 'bye' }); try { notify ? tp.destroyLater(400) : tp.destroy(); } catch (e) {} }
-  net.tp = null; net.role = 'none'; net.state = 'idle'; net.players.clear(); net.cidToPid.clear(); net.remote.clear(); net.pending.clear(); net.sleepReady.clear(); net.myReady = false; net.hostRetry = null; net.hasState = false; net.dirty = {}; netWake(false);
+  net.tp = null; net.role = 'none'; net.state = 'idle'; net.players.clear(); net.cidToPid.clear(); net.remote.clear(); net.pending.clear(); net.sleepReady.clear(); net.myReady = false; net.hostRetry = null; net.hasState = false; net.dirty = {}; net.overlay = false; netWake(false); bgStop();
 }
 function leaveToHome(msg) { netStop(false); currentSave = null; paused = false; invOpen = false; binOpen = false; Input.reset(); setScene('home'); homeNote = msg || ''; }
 // ---- host ----
@@ -667,15 +737,15 @@ function netHostStart() {
   netStop(false);
   net.role = 'host'; net.state = 'starting'; net.pid = 'host'; net.t = 0; net.status = ''; net.binSig = ''; net.goldSig = null;
   if (!net.code) net.code = genCode();
-  netWake(true); netOpenHost(0);
+  netLog('hosting world, code ' + net.code); netWake(true); bgStart(); netOpenHost(0);
 }
 function netOpenHost(attempt) {
   const tp = net.tp = makeTransport();
   tp.on({
-    ready: () => { if (net.tp === tp) { net.state = 'open'; net.status = ''; netDirtyAll(); } },
-    data: hostOnData, open: () => {}, close: hostOnClose,
+    ready: () => { if (net.tp === tp) { net.state = 'open'; net.status = ''; netLog('host registered, waiting for players'); netDirtyAll(); } },
+    data: hostOnData, open: () => {}, close: hostOnClose, log: netLog,
     error: err => {
-      if (net.tp !== tp) return;
+      if (net.tp !== tp) return; netLog('host error: ' + err);
       if (err === 'unavailable-id' && attempt < 6) { net.state = 'starting'; net.hostRetry = { at: net.t + 2.5, attempt: attempt + 1 }; }
       else { net.state = 'offline'; net.status = 'Multiplayer unavailable (' + err + ')'; toast('Co-op unavailable - playing offline'); }
     },
@@ -692,11 +762,12 @@ function hostOnData(cid, m) {
   pl.last = net.t;
   switch (m.t) {
     case 'pos': if (pl.online) Object.assign(pl, { x: +m.x || 0, y: +m.y || 0, fx: m.fx | 0, fy: m.fy | 0, mv: !!m.mv, held: typeof m.held === 'string' && ITEMS[m.held] ? m.held : null }); break;
+    case 'area': { const id = String(m.id); if (!AREAS[id] || !pl.online) break; pl.area = id; pl.x = +m.x || pl.x; pl.y = +m.y || pl.y; net.tp.send(cid, withArea(id, () => ({ t: 'areastate', id, soil: soilArr(), gone: goneArr(), drops: dropsArr() }))); break; }
     case 'pstate': hostStoreState(pl, m); break;
     case 'menu': pl.menu = !!m.open; break;
     case 'sleep': if (pl.online) hostSleep(pid, !!m.ready); break;
     case 'resync': netDirtyAll(); net.dirty.players = true; break;
-    case 'req': { if (!pl.online) break; const r = handleReq(pl, m); net.tp.send(cid, { t: 'res', rid: m.rid, ...r }); break; }
+    case 'req': { if (!pl.online) break; const r = withArea(pl.area || START_AREA, () => handleReq(pl, m)); net.tp.send(cid, { t: 'res', rid: m.rid, ...r }); break; }
     case 'bye': hostDrop(pid, true); break;
   }
 }
@@ -713,16 +784,16 @@ function hostHello(cid, m) {
 function hostChar(cid, m) {
   const pid = net.cidToPid.get(cid), pl = pid && net.players.get(pid); if (!pl || !pl.pending) return;
   const name = String(m.name || 'Farmer').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Farmer';
-  const rec = net.records[pid] = { char: { name, look: cleanLook(m.look) }, slots: new Array(MAXSLOTS).fill(null), tier: 0, active: 0, can: { w: CAN_CAP[0], t: 0 }, gold: 0, x: World.spawn.x, y: World.spawn.y };
+  const sp = AREAS[START_AREA].spawn, rec = net.records[pid] = { char: { name, look: cleanLook(m.look) }, slots: new Array(MAXSLOTS).fill(null), tier: 0, active: 0, can: { w: CAN_CAP[0], t: 0 }, gold: 0, area: START_AREA, x: sp.x, y: sp.y };
   hostAccept(cid, pid, rec);
 }
 function hostAccept(cid, pid, rec) {
   net.cidToPid.set(cid, pid);
   const pl = net.players.get(pid) || {};
-  Object.assign(pl, { pid, cid, online: true, pending: false, last: net.t, menu: false, x: rec.x, y: rec.y, fx: 0, fy: 1, mv: false, held: null, name: rec.char.name, look: rec.char.look });
+  Object.assign(pl, { pid, cid, online: true, pending: false, last: net.t, menu: false, area: rec.area || START_AREA, x: rec.x, y: rec.y, fx: 0, fy: 1, mv: false, held: null, name: rec.char.name, look: rec.char.look });
   net.players.set(pid, pl);
   net.tp.send(cid, { t: 'welcome', pid, wallet: net.wallet, code: net.code, data: buildSaveData(rec) });
-  netDirtyAll(); toast(`${rec.char.name} joined`); broadcastPlayers();
+  netLog(`${rec.char.name} joined (${net.players.size} players)`); netDirtyAll(); toast(`${rec.char.name} joined`); broadcastPlayers();
 }
 function hostStoreState(pl, m) {
   const rec = net.records[pl.pid]; if (!rec) return;
@@ -731,10 +802,11 @@ function hostStoreState(pl, m) {
   if (Number.isInteger(m.active)) rec.active = Math.max(0, Math.min(HOTBAR - 1, m.active));
   if (m.can && Number.isInteger(m.can.t) && m.can.t >= 0 && m.can.t < CAN_CAP.length) rec.can = { t: m.can.t, w: Math.max(0, Math.min(CAN_CAP[m.can.t], Math.floor(m.can.w) || 0)) };
   if (Number.isFinite(m.x) && Number.isFinite(m.y)) { rec.x = m.x; rec.y = m.y; }
+  if (typeof m.a === 'string' && AREAS[m.a]) { rec.area = m.a; pl.area = m.a; }
 }
 function hostDrop(pid, left) {
   const pl = net.players.get(pid); if (!pl) return;
-  const was = pl.online; pl.online = false; net.cidToPid.delete(pl.cid); net.sleepReady.delete(pid); net.players.delete(pid);
+  const was = pl.online; if (was) netLog(`${pl.name || pid} ${left ? 'left' : 'dropped'}`); pl.online = false; net.cidToPid.delete(pl.cid); net.sleepReady.delete(pid); net.players.delete(pid);
   if (net.records[pid] && was) toast(`${net.records[pid].char.name} ${left ? 'left' : 'disconnected'}`);
   net.dirty.sleep = true; net.dirty.players = true; if (was) checkSleep();
 }
@@ -752,6 +824,7 @@ function handleReq(pl, m) {   // guest requests: the host checks them against th
     case 'pickup': { const i = drops.findIndex(d => d.uid === m.u); if (i < 0) return { ok: false }; const d = drops[i]; drops.splice(i, 1); netDirty('drops'); return { ok: true, id: d.id, n: d.n, q: d.q }; }
     case 'dropitem': { if (!ITEMS[m.id]) return { ok: false }; addDrop({ k: 'drop', id: m.id, q: ITEMS[m.id].quality ? (m.q | 0 || 1) : undefined, n: Math.max(1, m.n | 0), x: pl.x, y: pl.y, age: -2, sy: 0 }); return { ok: true }; }
     case 'binadd': {
+      if (pl.area !== 'farm') return { ok: false, msg: 'The shipping bin is on the farm.' };
       const it = ITEMS[m.id]; if (!it || it.v == null) return { ok: false, msg: "That can't be sold." };
       const n = Math.max(1, m.n | 0), q = it.quality ? Math.max(1, Math.min(5, m.q | 0 || 1)) : undefined, ex = binItems.find(b => b.id === m.id && b.q === q && (b.owner || 'host') === pl.pid);
       if (!ex && binItems.length >= 10) return { ok: false, msg: 'The bin is full.' };
@@ -759,6 +832,7 @@ function handleReq(pl, m) {   // guest requests: the host checks them against th
       return { ok: true };
     }
     case 'binget': {
+      if (pl.area !== 'farm') return { ok: false, msg: 'The shipping bin is on the farm.' };
       const idx = m.idx | 0, b = binItems[idx]; if (!b) return { ok: false, msg: 'That is gone.' };
       if (net.wallet === 'individual' && (b.owner || 'host') !== pl.pid) return { ok: false, msg: 'That belongs to someone else.' };
       const take = m.half && b.n >= 2 ? Math.floor(b.n / 2) : b.n, out = { ok: true, id: b.id, n: take, q: b.q };
@@ -787,8 +861,8 @@ function netAfterNewDay() {
 }
 // ---- host: periodic broadcasts ----
 function playersList() {
-  const L = [{ pid: 'host', name: character.name, look: character.look, x: Math.round(player.x * 10) / 10, y: Math.round(player.y * 10) / 10, fx: player.fx, fy: player.fy, mv: player.moving, held: slots[active] ? slots[active].id : null, rdy: net.sleepReady.has('host') }];
-  for (const p of net.players.values()) if (p.online) L.push({ pid: p.pid, name: p.name, look: p.look, x: p.x, y: p.y, fx: p.fx, fy: p.fy, mv: p.mv, held: p.held, rdy: net.sleepReady.has(p.pid) });
+  const L = [{ pid: 'host', name: character.name, look: character.look, a: curArea.id, x: Math.round(player.x * 10) / 10, y: Math.round(player.y * 10) / 10, fx: player.fx, fy: player.fy, mv: player.moving, held: slots[active] ? slots[active].id : null, rdy: net.sleepReady.has('host') }];
+  for (const p of net.players.values()) if (p.online) L.push({ pid: p.pid, name: p.name, look: p.look, a: p.area, x: p.x, y: p.y, fx: p.fx, fy: p.fy, mv: p.mv, held: p.held, rdy: net.sleepReady.has(p.pid) });
   return L;
 }
 function broadcastPlayers() { const list = playersList(); applyPlayersList(list, 'host'); netBroadcast({ t: 'players', list }); }
@@ -798,26 +872,42 @@ function applyPlayersList(list, meId) {
     if (!e || e.pid === meId) continue; seen.add(e.pid);
     let r = net.remote.get(e.pid);
     if (!r) { r = { pl: new Player(+e.x || 0, +e.y || 0) }; net.remote.set(e.pid, r); }
-    r.pl.look = cleanLook(e.look); r.name = String(e.name || 'Player').slice(0, 20); r.tx = +e.x || 0; r.ty = +e.y || 0; r.fx = e.fx | 0; r.fy = e.fy | 0; r.mv = !!e.mv; r.held = e.held && ITEMS[e.held] ? e.held : null; r.rdy = !!e.rdy;
+    r.pl.look = cleanLook(e.look); r.name = String(e.name || 'Player').slice(0, 20); r.area = AREAS[e.a] ? e.a : START_AREA; r.tx = +e.x || 0; r.ty = +e.y || 0; r.fx = e.fx | 0; r.fy = e.fy | 0; r.mv = !!e.mv; r.held = e.held && ITEMS[e.held] ? e.held : null; r.rdy = !!e.rdy;
+    if (r.area !== r.shownArea) { r.pl.x = r.tx; r.pl.y = r.ty; r.shownArea = r.area; }   // snap when someone changes area
   }
   for (const pid of [...net.remote.keys()]) if (!seen.has(pid)) net.remote.delete(pid);
 }
 function netSmooth(dt) {
   for (const r of net.remote.values()) { const p = r.pl, k = Math.min(1, dt * 12); p.x += (r.tx - p.x) * k; p.y += (r.ty - p.y) * k; p.fx = r.fx; p.fy = r.fy; p.moving = !!r.mv; p.anim = p.moving ? p.anim + dt : 0; p.heldId = r.held; p.sy = p.y; }
 }
-function flushWorld() {
+function flushWorld() {   // global changes go to everyone; soil/trees/drops only to the players standing in that area
   const d = net.dirty; if (!Object.keys(d).length) return;
-  const m = { t: 'world' };
-  if (d.soil) m.soil = soilArr(); if (d.gone) m.gone = goneArr(); if (d.drops) m.drops = dropsArr();
-  if (d.bin) m.bin = binItems.map(b => ({ id: b.id, n: b.n, q: b.q, o: b.owner }));
-  if (d.clock) m.clock = { ...clock }; if (d.gold && net.wallet === 'shared') m.gold = gold;
-  if (d.hits) m.hits = d.hits; if (d.sleep) m.sleep = sleepCounts();
-  net.dirty = {}; netBroadcast(m);
+  net.dirty = {};
+  const G = {};
+  if (d.bin) G.bin = binItems.map(b => ({ id: b.id, n: b.n, q: b.q, o: b.owner }));
+  if (d.clock) G.clock = { ...clock }; if (d.gold && net.wallet === 'shared') G.gold = gold; if (d.sleep) G.sleep = sleepCounts();
+  const per = {};
+  for (const id of Object.keys(d.areas || {})) {
+    const ad = d.areas[id];
+    per[id] = withArea(id, () => { const m = {}; if (ad.soil) m.soil = soilArr(); if (ad.gone) m.gone = goneArr(); if (ad.drops) m.drops = dropsArr(); if (ad.hits) m.hits = ad.hits; return m; });
+  }
+  for (const pl of net.players.values()) if (pl.online) {
+    const m = { t: 'world', ...G }, pa = per[pl.area];
+    if (pa) { m.a = pl.area; Object.assign(m, pa); }
+    if (Object.keys(m).length > 1) net.tp.send(pl.cid, m);
+  }
+}
+function netStats() {
+  if (!net.tp || !net.tp.stats) return;
+  const cid = net.role === 'guest' ? net.hostCid : (([...net.players.values()].find(p => p.online) || {}).cid);
+  if (!cid) return;
+  Promise.resolve(net.tp.stats(cid)).then(s => { if (!s) return; if (s.type !== net.diag.type) netLog('link: ' + s.type + (s.rtt != null ? ' (' + s.rtt + ' ms)' : '')); net.diag.type = s.type; net.diag.rtt = s.rtt; }).catch(() => {});
 }
 function hostUpdate(dt) {
   if (net.hostRetry && net.t >= net.hostRetry.at) { const a = net.hostRetry.attempt; net.hostRetry = null; try { net.tp.destroy(); } catch (e) {} netOpenHost(a); }
   for (const pl of [...net.players.values()]) { if (pl.online && net.t - pl.last > 8) hostDrop(pl.pid, false); else if (pl.pending && net.t - pl.last > 120) { net.cidToPid.delete(pl.cid); net.players.delete(pl.pid); } }
-  net.tPos += dt; net.tFlush += dt; net.tClock += dt; net.tPing += dt;
+  net.tPos += dt; net.tFlush += dt; net.tClock += dt; net.tPing += dt; net.tStat += dt;
+  if (net.tStat >= 5) { net.tStat = 0; netStats(); }
   const bs = JSON.stringify(binItems); if (bs !== net.binSig) { net.binSig = bs; net.dirty.bin = true; }
   if (net.wallet === 'shared' && net.goldSig !== gold) { net.goldSig = gold; net.dirty.gold = true; }
   if (net.tPos >= 0.1) { net.tPos = 0; broadcastPlayers(); }
@@ -830,82 +920,88 @@ function netJoin(code) {
   netStop(false);
   code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 6) { net.status = 'Enter the 6-character code from the host.'; net.state = 'failed'; return; }
-  net.role = 'guest'; net.state = 'connecting'; net.code = code; net.pid = devPid(); net.t = 0; net.connT = 0; net.status = 'Connecting...'; net.hasState = false; net.myReady = false; net.remote.clear(); net.lastHost = 0;
-  netWake(true); guestConnect();
+  net.role = 'guest'; net.state = 'connecting'; net.code = code; net.pid = devPid(); net.t = 0; net.connT = 0; net.status = 'Connecting...'; net.hasState = false; net.myReady = false; net.remote.clear(); net.lastHost = 0; net.overlay = false;
+  netLog('joining ' + code); netWake(true); bgStart(); guestConnect(false);
 }
-function guestConnect() {
-  if (net.tp) { try { net.tp.destroy(); } catch (e) {} }
-  const tp = net.tp = makeTransport();
-  tp.on({
-    open: cid => { if (net.tp !== tp) return; net.hostCid = cid; tp.send(cid, { t: 'hello', pid: net.pid, ver: VERSION }); },
+function guestHandlers(tp) {
+  return {
+    open: cid => { if (net.tp !== tp) return; net.hostCid = cid; netLog('connected to the host, saying hello'); tp.send(cid, { t: 'hello', pid: net.pid, ver: VERSION }); },
     data: (cid, m) => { if (net.tp === tp) guestOnData(cid, m); },
-    close: () => { if (net.tp === tp && net.state === 'joined') net.lastHost = net.t - 100; },   // treat as silence: go straight to the waiting screen
+    close: () => { if (net.tp === tp && net.state === 'joined') { netLog('connection closed'); net.lastHost = net.t - 100; } },
+    log: netLog,
     error: err => {
+      netLog('error: ' + err);
       if (net.tp !== tp || net.state !== 'connecting') return;
       net.state = 'failed';
       net.status = err === 'peer-unavailable' ? 'Host not found. Check the code, and make sure the host is in the game.' : err === 'load-failed' ? 'Could not load the multiplayer library. Are you online?' : 'Could not connect (' + err + ').';
     }
-  });
-  tp.join(PEER_PREFIX + net.code);
+  };
+}
+function guestConnect(retry) {
+  if (retry && net.tp && net.tp.rejoin && !net.tp.dead) { net.tp.rejoin(PEER_PREFIX + net.code); return; }
+  if (net.tp) { try { net.tp.destroy(); } catch (e) {} }
+  const tp = net.tp = makeTransport(); tp.on(guestHandlers(tp)); tp.join(PEER_PREFIX + net.code);
 }
 function guestOnData(cid, m) {
   if (!m || typeof m !== 'object') return;
   net.lastHost = net.t;
-  if (net.state === 'waiting' && ['players', 'world', 'ping', 'res'].includes(m.t)) { net.state = 'joined'; toast('Reconnected'); netSend({ t: 'resync' }); netSend(statePacket()); }
+  if (net.state === 'waiting' && ['players', 'world', 'ping', 'res'].includes(m.t)) { net.state = 'joined'; net.overlay = false; netLog('host is back (connection survived)'); toast('Reconnected'); netSend({ t: 'resync' }); netSend(statePacket()); }
   switch (m.t) {
-    case 'reject': net.state = 'failed'; net.status = m.why === 'version' ? `Different game versions (host ${m.host}, you ${VERSION}). Refresh the page and try again.` : m.why === 'full' ? 'That game is full (4 players).' : 'The host refused the connection.'; if (scene === 'create') setScene('join'); try { net.tp.destroy(); } catch (e) {} break;
-    case 'needchar': pendingSlot = { mode: 'join' }; draft = { skin: 1, hair: 1, shirt: 0, pants: 0, wallet: 'shared' }; nameInput.value = ''; net.status = ''; setScene('create'); break;
+    case 'reject': net.state = 'failed'; net.status = m.why === 'version' ? `Different game versions (host ${m.host}, you ${VERSION}). Refresh the page and try again.` : m.why === 'full' ? 'That game is full (4 players).' : 'The host refused the connection.'; netLog('refused: ' + m.why); if (scene === 'create') setScene('join'); try { net.tp.destroy(); } catch (e) {} break;
+    case 'needchar': netLog('new player: creating a character'); pendingSlot = { mode: 'join' }; draft = { skin: 1, hair: 1, shirt: 0, pants: 0, wallet: 'shared' }; nameInput.value = ''; net.status = ''; setScene('create'); break;
     case 'welcome': guestWelcome(m); break;
     case 'players': applyPlayersList(m.list, net.pid); break;
     case 'world': applyWorldMsg(m); break;
+    case 'areastate': if (curArea && m.id === curArea.id) { soilFromArr(m.soil || []); goneFromArr(m.gone || []); dropsMerge(m.drops || []); } break;
     case 'res': { const cb = net.pending.get(m.rid); if (cb) { net.pending.delete(m.rid); cb(m); } break; }
     case 'newday': fadeT = 1.2; net.myReady = false; break;
     case 'paid': gold = m.gold; toast(`Shipping bin: +${m.amount}${CURRENCY}`); break;
-    case 'end': leaveToHome('The host ended the session. Your progress is saved on their game.'); break;
+    case 'end': netLog('host ended the session'); leaveToHome('The host ended the session. Your progress is saved on their game.'); break;
   }
 }
 function guestWelcome(m) {
-  const keep = net.hasState ? { slots: slots.map(s => s && { ...s }), tier, active, canTier, canWater, name: character.name, look: { ...character.look }, gold: m.wallet === 'individual' ? gold : null, x: player.x, y: player.y } : null;
+  const keep = net.hasState ? { slots: slots.map(s => s && { ...s }), tier, active, canTier, canWater, name: character.name, look: { ...character.look }, gold: m.wallet === 'individual' ? gold : null, x: player.x, y: player.y, area: curArea.id } : null;
   newWorldState(); applySave(m.data);
   net.wallet = m.wallet === 'individual' ? 'individual' : 'shared'; net.code = m.code || net.code; net.pid = m.pid || net.pid;
-  if (keep) {   // reconnecting: your own inventory and position are newer than the host's copy
+  if (keep) {   // reconnecting: your own inventory, position and area are newer than the host's copy
     for (let i = 0; i < MAXSLOTS; i++) slots[i] = keep.slots[i] || null;
     tier = keep.tier; active = keep.active; canTier = keep.canTier; canWater = keep.canWater; character.name = keep.name; Object.assign(character.look, keep.look);
-    if (keep.gold !== null) gold = keep.gold; player.x = keep.x; player.y = keep.y;
+    if (keep.gold !== null) gold = keep.gold;
+    if (AREAS[keep.area]) { useArea(AREAS[keep.area]); soil.clear(); drops.length = 0; goneFromArr([]); }
+    player.x = keep.x; player.y = keep.y; netSend({ t: 'area', id: curArea.id, x: player.x, y: player.y });
   }
-  net.pending.clear(); net.hasState = true; net.state = 'joined'; net.lastHost = net.t; net.status = '';
+  net.pending.clear(); net.hasState = true; net.state = 'joined'; net.overlay = false; net.lastHost = net.t; net.status = ''; netLog('joined the game');
   if (scene !== 'play') enterPlayGuest(); else snapCam();
   netSend(statePacket());
 }
-function enterPlayGuest() { currentSave = null; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; codeInput.style.display = 'none'; }
-function statePacket() { return { t: 'pstate', slots: slots.map(s => s ? { id: s.id, n: s.n, q: s.q } : null), tier, active, can: { w: canWater, t: canTier }, x: Math.round(player.x), y: Math.round(player.y) }; }
+function enterPlayGuest() { currentSave = null; scene = 'play'; paused = false; pauseView = 'main'; invOpen = false; binOpen = false; hint = 8; fadeT = 1; debug = false; Input.reset(); snapCam(); nameInput.style.display = 'none'; codeInput.style.display = 'none'; areaTitle = { text: curArea.name, t: 2.6 }; }
+function statePacket() { return { t: 'pstate', slots: slots.map(s => s ? { id: s.id, n: s.n, q: s.q } : null), tier, active, can: { w: canWater, t: canTier }, a: curArea.id, x: Math.round(player.x), y: Math.round(player.y) }; }
 function applyWorldMsg(m) {
-  if (m.soil) soilFromArr(m.soil);
-  if (m.gone) goneFromArr(m.gone);
-  if (m.drops) dropsMerge(m.drops);
+  if (m.a === curArea.id) { if (m.soil) soilFromArr(m.soil); if (m.gone) goneFromArr(m.gone); if (m.drops) dropsMerge(m.drops); if (m.hits) for (const i of m.hits) { const o = World.objs[i]; if (o) o.shake = 0.25; } }
   if (m.bin) { binItems.length = 0; for (const b of m.bin) if (b && ITEMS[b.id]) binItems.push({ id: b.id, n: b.n, q: b.q, owner: b.o }); if (binSel >= binItems.length) binSel = -1; }
   if (m.clock) Object.assign(clock, { year: m.clock.year, month: m.clock.month, day: m.clock.day, min: m.clock.min });
   if (typeof m.gold === 'number') gold = m.gold;
-  if (m.hits) for (const i of m.hits) { const o = World.objs[i]; if (o) o.shake = 0.25; }
   if (m.sleep) net.sleepInfo = m.sleep;
 }
 function guestUpdate(dt) {
-  net.tPos += dt; net.tPing += dt; net.tState += dt;
-  if (net.state === 'connecting') { net.connT += dt; if (net.connT > 20) { net.state = 'failed'; net.status = 'Could not reach the host. If you are on mobile data, try the same Wi-Fi as the host.'; try { net.tp.destroy(); } catch (e) {} } }
+  net.tPos += dt; net.tPing += dt; net.tState += dt; net.tStat += dt;
+  if (net.state === 'connecting') { net.connT += dt; if (net.connT > 20) { net.state = 'failed'; net.status = 'Could not reach the host. If you are on mobile data, try the same Wi-Fi as the host.'; netLog('connect timeout'); try { net.tp.destroy(); } catch (e) {} } }
   else if (net.state === 'joined') {
-    if (net.t - net.lastHost > 6) { net.state = 'waiting'; net.waitLeft = WAIT_SECS; net.tRetry = 0; return; }
-    if (net.tPos >= 0.1) { net.tPos = 0; netSend({ t: 'pos', x: Math.round(player.x * 10) / 10, y: Math.round(player.y * 10) / 10, fx: player.fx, fy: player.fy, mv: player.moving, held: slots[active] ? slots[active].id : null }); }
+    if (net.t - net.lastHost > 8) { net.state = 'waiting'; net.waitLeft = WAIT_SECS; net.waitT = 0; net.tRetry = 99; net.diag.drops++; netLog('host went quiet - reconnecting'); return; }
+    if (net.tPos >= 0.1) { net.tPos = 0; netSend({ t: 'pos', a: curArea.id, x: Math.round(player.x * 10) / 10, y: Math.round(player.y * 10) / 10, fx: player.fx, fy: player.fy, mv: player.moving, held: slots[active] ? slots[active].id : null }); }
     if (net.tState >= 3) { net.tState = 0; netSend(statePacket()); }
     if (net.tPing >= 2) { net.tPing = 0; netSend({ t: 'ping' }); }
     const mn = paused || invOpen; if (mn !== net.menuSent) { net.menuSent = mn; netSend({ t: 'menu', open: mn }); }
   } else if (net.state === 'waiting') {
-    net.waitLeft -= dt; net.tRetry += dt;
-    if (net.tRetry >= 3) { net.tRetry = 0; guestConnect(); }
-    if (net.waitLeft <= 0) leaveToHome('The host did not come back. Your progress is saved on their game - rejoin with the same code later.');
+    net.waitLeft -= dt; net.waitT += dt; net.tRetry += dt; net.overlay = net.waitT > 20;
+    if (net.tRetry >= 2) { net.tRetry = 0; netLog('reconnect attempt'); guestConnect(true); }
+    if (net.waitLeft <= 0) { netLog('gave up waiting for the host'); leaveToHome('The host did not come back. Your progress is saved on their game - rejoin with the same code later.'); }
   }
+  if (net.tStat >= 5) { net.tStat = 0; netStats(); }
 }
 function netUpdate(dt) { if (net.role === 'none') return; net.t += dt; if (net.role === 'host') hostUpdate(dt); else guestUpdate(dt); }
 function netResume() {   // the app came back to the foreground
+  if (net.role !== 'none') netLog('app back in the foreground');
   net.lastHost = net.t; for (const pl of net.players.values()) pl.last = net.t;
   if (net.role !== 'none') { netWake(true); if (net.tp) try { net.tp.resume(); } catch (e) {} if (net.role === 'guest' && net.state === 'joined') netSend({ t: 'ping' }); }
 }
@@ -923,6 +1019,7 @@ function guestAct(a, it) {
     case 'fert': netReq('fert', { ...at, item: it.id }, r => { if (r.ok) consumeId(it.id); else if (r.msg) toast(r.msg); }); break;
     case 'harvest': netReq('harvest', at, r => { if (r.ok) giveItem(r.id, 1, r.q); }); break;
     case 'clear': netReq('clear', at); break;
+    case 'bed': sleepPressed(); break;
     case 'bin': openBin(); break;
     case 'soon': if (toastT <= 0) toast(`${ITEMS[it.id].n}: coming in a later update`); break;
   }
@@ -935,10 +1032,10 @@ function cancelMenus() { dragReturn(); selSlot = -1; hotTipT = 0; resetArm = fal
 function pauseGame() { if (scene === 'play' && !paused) { paused = true; pauseView = 'main'; if (binOpen) closeBin(); invOpen = false; cancelMenus(); saveGame(); } }
 function toggleInv() { if (paused) return; if (binOpen) closeBin(); else invOpen = !invOpen; cancelMenus(); }
 function openView(v) { pauseView = v; clScroll = 0; resetArm = false; delArm = ''; }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (net.role === 'none') pauseGame(); } else netResume(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (net.role === 'none') pauseGame(); else Input.reset(); } else netResume(); });
 addEventListener('blur', () => { if (net.role === 'none') pauseGame(); });
 addEventListener('pagehide', saveGame);
-Input.attach(canvas, () => ui, () => scene !== 'play' || paused || invOpen || (net.role === 'guest' && net.state !== 'joined'));
+Input.attach(canvas, () => ui, () => scene !== 'play' || paused || invOpen || (net.role === 'guest' && net.overlay));
 Input.onScroll = dy => { if (scene !== 'play' ? scene !== 'title' && scene !== 'home' && scene !== 'create' && scene !== 'join' : (paused && pauseView !== 'main')) clScroll += dy; };
 Input.onWheel = d => { if (!paused && !invOpen) { active = (active + d + HOTBAR) % HOTBAR; hotTipT = 0; } };
 Input.onKey = code => {
@@ -959,6 +1056,7 @@ function update(dt) {
   if (!frozen && actionCd <= 0 && Input.consumeAction()) doAction();
   updateWorld(dt); if (net.role !== 'guest' && !(net.role === 'host' && allInMenu())) updateClock(dt);
   netSmooth(dt);
+  warpCd = Math.max(0, warpCd - dt); areaTitle.t = Math.max(0, areaTitle.t - dt); if (!frozen && warpCd <= 0) exitCheck();
   const c = camTarget(), k = 1 - Math.pow(0.001, dt);
   cam.x += (c.x - cam.x) * k; cam.y += (c.y - cam.y) * k;
   hint = Math.max(0, hint - dt);
@@ -981,11 +1079,17 @@ function updateClock(dt) {
   clock.min = Math.min(DAY_END, clock.min + dt * timeSpeed);
   if (clock.min >= DAY_END && !lateNotified) { lateNotified = true; toast('It is very late. Sleep from the pause menu (temporary).'); }
 }
+function overlapsAny(a, o) {   // is anyone standing where a tree/rock wants to regrow?
+  const b = o.hb, hit = (x, y) => x - 5 < b.x + b.w + 2 && x + 5 > b.x - 2 && y - 6 < b.y + b.h + 2 && y > b.y - 2;
+  if (curArea === a && hit(player.x, player.y)) return true;
+  for (const p of net.players.values()) if (p.online && p.area === a.id && hit(p.x, p.y)) return true;
+  return false;
+}
 function overlapsPlayer(o) { const h = player.hb, b = o.hb; return h.x < b.x + b.w + 2 && h.x + h.w > b.x - 2 && h.y < b.y + b.h + 2 && h.y + h.h > b.y - 2; }
 function startNewDay() {   // advance the calendar; growth and regrowth tick once per new day
   clock.day++; if (clock.day > 28) { clock.day = 1; clock.month++; if (clock.month > 12) { clock.month = 1; clock.year++; } }
   clock.min = DAY_START; lateNotified = false; growFarm(); payShipping(); netAfterNewDay();
-  for (const o of World.objs) if (o.gone) { o.rg -= 1; if (o.rg <= 0) { if (overlapsPlayer(o)) o.rg = 1; else { o.gone = false; o.hp = undefined; } } }
+  for (const a of Object.values(AREAS)) for (const o of a.objs) if (o.gone) { o.rg -= 1; if (o.rg <= 0) { if (overlapsAny(a, o)) o.rg = 1; else { o.gone = false; o.hp = undefined; } } }
   fadeT = 1.2; saveGame();
 }
 function sleepUntilMorning() { paused = false; Input.reset(); startNewDay(); }   // temporary stand-in for a bed
@@ -1027,6 +1131,22 @@ function drawClock() {
   }
 }
 
+// ---------- areas: exits, doors, bed ----------
+let warpCd = 0, areaTitle = { text: '', t: 0 };
+function changeArea(id, tx, ty, fx, fy) {   // move the local player to another area (fade in, area name, co-op sync)
+  const a = AREAS[id]; if (!a) return;
+  if (binOpen) closeBin(); invOpen = false; selSlot = -1; hotTipT = 0; drag.down = false; drag.held = null;
+  useArea(a); player.x = tx * TILE + 8; player.y = ty * TILE + 12; player.fx = fx; player.fy = fy; snapCam();
+  fadeT = 0.6; warpCd = 0.8; areaTitle = { text: a.name, t: 2.6 };
+  if (net.role === 'guest') { soil.clear(); drops.length = 0; goneFromArr([]); netSend({ t: 'area', id, x: player.x, y: player.y }); }
+  else if (net.role === 'host') netLog('moved to ' + id);
+}
+function exitCheck() {   // stepping onto an exit strip or door warps you
+  const tx = Math.floor(player.x / TILE), ty = Math.floor((player.y - 3) / TILE);
+  for (const e of World.area.exits) if (tx >= e.x && tx < e.x + e.w && ty >= e.y && ty < e.y + e.h) { changeArea(e.to, e.at[0], e.at[1], e.face[0], e.face[1]); return; }
+}
+function findBed() { for (const d of [10, 16, 22]) { const p = facePoint(d), o = World.objs.find(q => q.k === 'bed' && p.tx >= q.x && p.tx < q.x + q.w && p.ty >= q.y && p.ty < q.y + q.h); if (o) return { tx: o.x, ty: o.y }; } return null; }
+
 // ---------- tools, resources, ground items ----------
 // REGROW values are in in-game days
 const SWING = 0.28, ACT_CD = 0.4, REGROW = { tree: 5, rock: 3 }, MAXHP = { tree: 4, rock: 3 }, REGROW_STEPS = [1, 10, 60];
@@ -1045,7 +1165,7 @@ function breakObj(o) {
 }
 function hitObj(o) {
   if (o.hp === undefined) o.hp = MAXHP[o.k];
-  o.hp -= instaBreak ? 99 : 1; o.shake = 0.25; if (net.role === 'host') (net.dirty.hits = net.dirty.hits || []).push(o.i);
+  o.hp -= instaBreak ? 99 : 1; o.shake = 0.25; if (net.role === 'host') netHit(o.i);
   if (o.hp <= 0) breakObj(o);
 }
 // ---- farming ----
@@ -1067,6 +1187,7 @@ function findBin() { for (const d of [10, 16, 22]) { const p = facePoint(d), o =
 function resolveAction(it) {   // what would USE do right now?
   const cp = findCropTile(); if (cp) return { kind: soilAt(cp.tx, cp.ty).crop.withered ? 'clear' : 'harvest', tx: cp.tx, ty: cp.ty };
   const bn = findBin(); if (bn) return { kind: 'bin', tx: bn.tx, ty: bn.ty };
+  const bd = findBed(); if (bd) return { kind: 'bed', tx: bd.tx, ty: bd.ty };
   const id = it && it.id, p = facePoint(16), tx = p.tx, ty = p.ty, s = soilAt(tx, ty), none = { kind: 'none', tx, ty };
   if (id === 'axe' || id === 'pickaxe') { const o = findTarget(TOOLS[id].hits); return o ? { kind: 'hit', o, tx: o.x, ty: o.y, swing: true } : none; }
   if (id === 'hoe') return canTill(tx, ty) ? { kind: 'till', tx, ty, swing: true } : none;
@@ -1103,16 +1224,13 @@ function harvestCrop(tx, ty) {
   const r = worldHarvest(tx, ty);
   if (addItem(r.id, 1, r.q) > 0) addDrop({ k: 'drop', id: r.id, q: r.q, n: 1, x: tx * TILE + 8, y: ty * TILE + 12, age: 0, sy: 0 });   // no room: left on the floor
 }
-function growFarm() {   // runs each new morning: wither out-of-season crops, grow watered ones, dry the soil, fade unplanted soil
+function growFarm() {   // each new morning, in EVERY area: wither out-of-season crops, grow watered ones, dry the soil, fade unplanted soil
   const si = seasonIdx();
-  for (const [k, s] of [...soil]) {
-    const c = s.crop;
-    if (c) {
-      const def = CROPS[c.id];
-      if (!c.withered && !def.seasons.includes(si)) c.withered = true;
-      else if (!c.withered && c.age < def.days && s.water) c.age++;
-    } else if (--s.rev <= 0) { soil.delete(k); continue; }
-    s.water = false;
+  for (const a of Object.values(AREAS)) for (const [k, sl] of [...a.soil]) {
+    const c = sl.crop;
+    if (c) { const def = CROPS[c.id]; if (!c.withered && !def.seasons.includes(si)) c.withered = true; else if (!c.withered && c.age < def.days && sl.water) c.age++; }
+    else if (--sl.rev <= 0) { a.soil.delete(k); continue; }
+    sl.water = false;
   }
 }
 function payShipping() {   // the bin sells when the day changes; with individual wallets each owner is paid
@@ -1194,6 +1312,7 @@ function doAction() {   // use the held hotbar item on the tile in front
     case 'fert': fertilise(a.tx, a.ty, it); break;
     case 'harvest': harvestCrop(a.tx, a.ty); break;
     case 'clear': clearCrop(a.tx, a.ty); break;
+    case 'bed': sleepPressed(); break;
     case 'bin': openBin(); break;
     case 'soon': if (toastT <= 0) toast(`${ITEMS[it.id].n}: coming in a later update`); break;
   }
@@ -1213,8 +1332,8 @@ function updateWorld(dt) {
     }
   }
 }
-function regrowAll() { for (const o of World.objs) if (o.gone) { o.gone = false; o.hp = undefined; } netDirty('gone'); }
-function resetMap() { regrowAll(); drops.length = 0; netDirty('drops'); }
+function regrowAll() { for (const a of Object.values(AREAS)) for (const o of a.objs) if (o.gone) { o.gone = false; o.hp = undefined; } netDirtyAll(); }
+function resetMap() { regrowAll(); for (const a of Object.values(AREAS)) a.drops.length = 0; netDirtyAll(); }
 function drawTarget() {   // highlight the tile USE would act on (green = something will happen)
   if (paused || invOpen) return;
   const it = slots[active], a = resolveAction(it), usable = it && (TOOLS[it.id] || SEED[it.id] || FERT[it.id]);
@@ -1258,7 +1377,7 @@ const hash = (x, y) => ((x * 73856093) ^ (y * 19349663)) >>> 0;
 function drawTile(t, x, y, time) {
   const px = x * TILE, py = y * TILE, h = hash(x, y);
   const gp = GRASS[seasonIdx()];
-  ctx.fillStyle = ['#25608a', '#4aa3c7', '#e3cf8f', gp[0], '#8a5a35'][t]; ctx.fillRect(px, py, TILE, TILE);
+  ctx.fillStyle = ['#25608a', '#4aa3c7', '#e3cf8f', gp[0], '#8a5a35', '#a9835a', '#5a4636', '#8a8f96', '#c8b58a', '#9b7648', '#2a5a30', '#6b6f76'][t]; ctx.fillRect(px, py, TILE, TILE);
   if (t === T.GRASS) {
     if (h % 5 === 0) { ctx.fillStyle = gp[1]; ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 2, 1); }
     if (h % 11 === 0) { ctx.fillStyle = gp[2]; ctx.fillRect(px + (h >> 4) % 12 + 2, py + (h >> 7) % 12 + 2, 1, 2); }
@@ -1268,7 +1387,21 @@ function drawTile(t, x, y, time) {
     ctx.fillStyle = '#7d5532'; if (h % 3 === 0) ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 2, 1);
   } else if (t === T.SHALLOW) {
     if (Math.sin(time * 2 + x * 0.8 + y * 0.5) > 0.6) { ctx.fillStyle = '#7fd0e6'; ctx.fillRect(px + 4, py + 6, 6, 1); }
-  } else if (h % 7 === 0) { ctx.fillStyle = '#2d6e9c'; ctx.fillRect(px + (h >> 3) % 10 + 2, py + (h >> 6) % 12 + 2, 4, 1); }
+  } else if (t === T.FLOOR) {
+    ctx.fillStyle = '#8f6a44'; ctx.fillRect(px, py + 7, TILE, 1); ctx.fillRect(px + ((x + y) % 2 ? 4 : 11), py, 1, 7); ctx.fillRect(px + ((x + y) % 2 ? 11 : 4), py + 8, 1, 8);
+  } else if (t === T.WALL) {
+    ctx.fillStyle = '#46362a'; ctx.fillRect(px, py + 7, TILE, 1); ctx.fillRect(px + (y % 2 ? 4 : 10), py, 1, 7); ctx.fillRect(px + (y % 2 ? 10 : 4), py + 8, 1, 8); ctx.fillStyle = '#6f5a47'; ctx.fillRect(px, py, TILE, 1);
+  } else if (t === T.STONE) {
+    if (h % 3 === 0) { ctx.fillStyle = '#7a7f86'; ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 3, 1); } if (h % 7 === 0) { ctx.fillStyle = '#9aa0a6'; ctx.fillRect(px + (h >> 4) % 12 + 1, py + (h >> 7) % 12 + 3, 2, 1); }
+  } else if (t === T.PATH) {
+    if (h % 3 === 0) { ctx.fillStyle = '#b5a276'; ctx.fillRect(px + (h >> 3) % 12 + 2, py + (h >> 6) % 12 + 2, 2, 1); } if (h % 9 === 0) { ctx.fillStyle = '#d8c89a'; ctx.fillRect(px + (h >> 4) % 12 + 1, py + (h >> 7) % 12 + 1, 1, 1); }
+  } else if (t === T.PLANK) {
+    ctx.fillStyle = '#7a5a34'; ctx.fillRect(px, py + 5, TILE, 1); ctx.fillRect(px, py + 11, TILE, 1); ctx.fillStyle = '#c9a26b'; ctx.fillRect(px + 2, py + 2, 1, 1); ctx.fillRect(px + 13, py + 8, 1, 1);
+  } else if (t === T.HEDGE) {
+    ctx.fillStyle = '#1f4524'; ctx.fillRect(px + (h >> 2) % 10, py + (h >> 5) % 10 + 3, 5, 4); ctx.fillStyle = '#3f9a45'; ctx.fillRect(px + (h >> 4) % 11 + 1, py + (h >> 7) % 8, 3, 2);
+  } else if (t === T.CLIFF) {
+    ctx.fillStyle = '#55595f'; ctx.fillRect(px + (h >> 3) % 8, py + (h >> 6) % 10 + 2, 7, 1); ctx.fillRect(px + (h >> 5) % 10, py + 12, 1, 4); ctx.fillStyle = '#8a8f96'; ctx.fillRect(px, py, TILE, 1);
+  } else if (t === T.DEEP && h % 7 === 0) { ctx.fillStyle = '#2d6e9c'; ctx.fillRect(px + (h >> 3) % 10 + 2, py + (h >> 6) % 12 + 2, 4, 1); }
 }
 function drawObj(o) {
   const sh = o.shake > 0 ? (Math.floor(o.shake * 50) % 2 ? 1 : -1) : 0, px = o.x * TILE + sh, bottom = (o.y + o.h) * TILE;
@@ -1286,6 +1419,18 @@ function drawObj(o) {
   } else if (o.k === 'fence') {
     ctx.fillStyle = '#9b7648'; ctx.fillRect(px, bottom - 9, TILE, 2); ctx.fillRect(px, bottom - 5, TILE, 2);
     ctx.fillStyle = '#7a5a34'; ctx.fillRect(px + 6, bottom - 12, 4, 12);
+  } else if (o.k === 'bed') {
+    ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(px, bottom - 2, o.w * TILE, 2);
+    ctx.fillStyle = '#6b4423'; ctx.fillRect(px, bottom - 30, o.w * TILE, 30); ctx.fillStyle = '#d9534f'; ctx.fillRect(px + 2, bottom - 20, o.w * TILE - 4, 17); ctx.fillStyle = '#f0e6e6'; ctx.fillRect(px + 3, bottom - 28, o.w * TILE - 6, 8);
+  } else if (o.k === 'bld') {
+    const w = o.w * TILE, hgt = o.h * TILE;
+    ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(px, bottom - 2, w, 2);
+    ctx.fillStyle = '#d8c9a8'; ctx.fillRect(px, bottom - hgt + 6, w, hgt - 6); ctx.fillStyle = o.color; ctx.fillRect(px - 3, bottom - hgt - 6, w + 6, 16); ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(px - 3, bottom - hgt + 6, w + 6, 4);
+    ctx.fillStyle = '#5b3a20'; ctx.fillRect(px + w / 2 - 6, bottom - 20, 12, 20); ctx.fillStyle = '#9fd3e6'; ctx.fillRect(px + 6, bottom - hgt + 16, 10, 8); ctx.fillRect(px + w - 16, bottom - hgt + 16, 10, 8);
+    ctx.fillStyle = '#fff'; ctx.font = '5px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillText(o.label || '', px + w / 2, bottom - hgt + 2); ctx.textAlign = 'left';
+  } else if (o.k === 'mine') {
+    const w = o.w * TILE, hgt = o.h * TILE;
+    ctx.fillStyle = '#55595f'; ctx.fillRect(px, bottom - hgt, w, hgt); ctx.fillStyle = '#2a2a30'; ctx.fillRect(px + w / 2 - 14, bottom - 36, 28, 36); ctx.fillStyle = '#6b4423'; ctx.fillRect(px + w / 2 - 16, bottom - 38, 4, 38); ctx.fillRect(px + w / 2 + 12, bottom - 38, 4, 38); ctx.fillRect(px + w / 2 - 16, bottom - 40, 32, 4);
   } else if (o.k === 'bin') {
     const w = o.w * TILE;
     ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(px, bottom - 3, w, 3);
@@ -1311,13 +1456,12 @@ function drawDebugWorld() {
   for (let y = y0; y <= y1; y++) { ctx.moveTo(x0 * TILE, y * TILE); ctx.lineTo(x1 * TILE, y * TILE); }
   ctx.stroke();
   ctx.fillStyle = 'rgba(255,60,60,.35)';
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (World.at(x, y) <= T.SHALLOW) ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (SOLID_TILE[World.at(x, y)]) ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
   ctx.strokeStyle = '#ffe14d';
   for (const o of World.objs) if (!o.gone) ctx.strokeRect(o.hb.x, o.hb.y, o.hb.w, o.hb.h);
   const h = player.hb; ctx.strokeStyle = '#4dff88'; ctx.strokeRect(h.x, h.y, h.w, h.h);
   ctx.fillStyle = '#fff'; ctx.font = '6px monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  ctx.fillText('FARM (placeholder)', World.FARM.x * TILE, World.FARM.y * TILE - 20);
-  ctx.fillText('TOWN (future)', World.TOWN.x * TILE, World.TOWN.y * TILE - 3);
+  ctx.strokeStyle = '#ffe14d'; for (const e of World.area.exits) { ctx.strokeRect(e.x * TILE, e.y * TILE, e.w * TILE, e.h * TILE); ctx.fillText(e.to, e.x * TILE, e.y * TILE - 2); }
   ctx.fillText('SPAWN', World.spawn.x - 10, World.spawn.y + 10);
 }
 
@@ -1412,9 +1556,15 @@ function drawHUD() {
   txt(`${GAME} v${VERSION}`, W - safe.r - 12 * dpr, safe.t + 14 * dpr, 11 * dpr, 'rgba(255,255,255,.7)', 'right');
   drawClock();
   if (debug) {
-    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`, `facing ${soilInfo()}`, `net ${net.role} ${net.state} peers ${net.players.size + net.remote.size} code ${net.code}`];
+    const lines = [`fps ${fps}`, `pos ${player.x.toFixed(1)}, ${player.y.toFixed(1)}`, `tile ${Math.floor(player.x / TILE)}, ${Math.floor(player.y / TILE)}`, `scale ${scale}x  slots ${unlocked()}  speed ${speedMul}x`, `facing ${soilInfo()}`, `net ${net.role} ${net.state} peers ${net.players.size + net.remote.size} code ${net.code}`, `area ${curArea.id}  link ${net.diag.type || '-'} ${net.diag.rtt == null ? '-' : net.diag.rtt + 'ms'} drops ${net.diag.drops}`];
     ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(safe.l + 8 * dpr, safe.t + 146 * dpr, 330 * dpr, (lines.length * 15 + 8) * dpr);
     lines.forEach((l, i) => txt(l, safe.l + 14 * dpr, safe.t + (160 + i * 15) * dpr, 11 * dpr, '#fff'));
+  }
+  if (areaTitle.t > 0) { ctx.globalAlpha = Math.min(1, areaTitle.t); txt(areaTitle.text, W / 2 + 2 * dpr, H * 0.2 + 2 * dpr, 24 * dpr, 'rgba(0,0,0,.6)', 'center', true); txt(areaTitle.text, W / 2, H * 0.2, 24 * dpr, '#fff3c4', 'center', true); ctx.globalAlpha = 1; }
+  if (net.role === 'guest' && net.state === 'waiting' && !net.overlay) {
+    const left = Math.max(0, Math.ceil(net.waitLeft)), bw2 = Math.min(W - 24 * dpr, 320 * dpr), bx2 = (W - bw2) / 2, by2 = safe.t + 100 * dpr;
+    ctx.fillStyle = 'rgba(150,90,20,.92)'; ctx.fillRect(bx2, by2, bw2, 30 * dpr);
+    txt(`Reconnecting to the host...  ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`, W / 2, by2 + 15 * dpr, 12 * dpr, '#fff', 'center', true);
   }
   if (hint > 0) { ctx.globalAlpha = Math.min(1, hint); txt('Touch and drag to move  |  WASD / arrows', W / 2, hy - (hot ? 32 : 14) * dpr, 12 * dpr, '#fff', 'center'); ctx.globalAlpha = 1; }
 }
@@ -1468,8 +1618,9 @@ function drawSubScreen(view, back) {   // scrollable panels shared by the pause 
   const W = canvas.width, H = canvas.height, m = 12 * dpr, availW = W - safe.l - safe.r - 2 * m;
   const pw = Math.min(availW, 460 * dpr), ph = Math.min(H - safe.t - safe.b - 2 * m, 560 * dpr), px = (W - pw) / 2, py = (H - ph) / 2;
   panel(px, py, pw, ph);
-  txt({ log: 'CHANGELOG', dev: 'DEV KIT', settings: 'SETTINGS' }[view], px + 14 * dpr, py + 26 * dpr, 16 * dpr, '#fff', 'left', true);
+  txt({ log: 'CHANGELOG', dev: 'DEV KIT', settings: 'SETTINGS', netlog: 'CONNECTION LOG' }[view], px + 14 * dpr, py + 26 * dpr, 16 * dpr, '#fff', 'left', true);
   btn(px + pw - 84 * dpr - 12 * dpr, py + 8 * dpr, 84 * dpr, 36 * dpr, 'Back', back);
+  if (view === 'netlog') btn(px + pw - 2 * 84 * dpr - 20 * dpr, py + 8 * dpr, 84 * dpr, 36 * dpr, 'Copy', copyNetLog);
   const vx = px + 14 * dpr, vy = py + 56 * dpr, cw = pw - 28 * dpr, chh = ph - 56 * dpr - 12 * dpr;
   if (view === 'log') {
     const total = changelogContent(0, 0, cw, false), maxS = Math.max(0, total - chh);
@@ -1478,7 +1629,27 @@ function drawSubScreen(view, back) {   // scrollable panels shared by the pause 
     changelogContent(vx, vy + clScroll, cw, true); ctx.restore();
     if (maxS > 0) txt('drag or scroll for more', px + pw / 2, py + ph - 8 * dpr, 10 * dpr, 'rgba(255,255,255,.5)', 'center');
   } else if (view === 'settings') drawSettings(vx, vy, cw);
+  else if (view === 'netlog') drawNetLog(vx, vy, cw, chh);
   else drawDev(vx, vy, cw, chh);
+}
+function netLogText() {
+  return net.log.map(l => `${l.t} ${l.m}`).join('\n') + `\n--\nv${VERSION} role ${net.role} state ${net.state} link ${net.diag.type || '-'} rtt ${net.diag.rtt} drops ${net.diag.drops} code ${net.code}\n` + (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+}
+function copyNetLog() {
+  net.copyNote = '';
+  try { navigator.clipboard.writeText(netLogText()).then(() => { net.copyNote = 'Copied to the clipboard.'; }, () => { net.copyNote = 'Copy failed.'; }); } catch (e) { net.copyNote = 'Copy is not available here.'; }
+}
+function openNetLog() { net.copyNote = ''; if (scene === 'play') openView('netlog'); else setScene('netlog'); }
+function drawNetLog(vx, vy, cw, chh) {
+  const fs = 11 * dpr, lh = fs * 1.35, lines = [];
+  ctx.font = `${Math.round(fs)}px monospace`;
+  const head = [`link: ${net.diag.type || '-'}   ping: ${net.diag.rtt == null ? '-' : net.diag.rtt + ' ms'}   drops: ${net.diag.drops}`, net.copyNote || (net.log.length ? 'Newest first. Tap Copy and paste it to me.' : 'Nothing logged yet. Host or join a game first.')];
+  for (const l of head) lines.push({ t: l, c: '#ffd75e' });
+  for (const l of [...net.log].reverse()) for (const [i, w] of wrap(`${l.t} ${l.m}`, cw).entries()) lines.push({ t: (i ? '   ' : '') + w, c: '#fff' });
+  const total = lines.length * lh, maxS = Math.max(0, total - chh); clScroll = Math.min(0, Math.max(-maxS, clScroll));
+  ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
+  lines.forEach((l, i) => { const y = vy + clScroll + i * lh; if (y > vy - lh && y < vy + chh) txt(l.t, vx, y + lh / 2, fs, l.c); });
+  ctx.restore();
 }
 function drawSettings(vx, vy, cw) {
   const bh = 42 * dpr, g = 10 * dpr; let y = vy;
@@ -1486,6 +1657,7 @@ function drawSettings(vx, vy, cw) {
   txt(`Zoom ${zoomIdx + 1}/${ZOOMS.length}`, vx + cw / 2, y + bh / 2, 14 * dpr, '#fff', 'center', true); y += bh + g + 6 * dpr;
   btn(vx, y, cw, bh, `Developer mode: ${devMode ? 'ON' : 'OFF'}`, () => { devMode = !devMode; if (!devMode) debug = false; saveSettings(); }, { bg: devMode ? 'rgba(40,110,60,.95)' : undefined }); y += bh + 6 * dpr;
   txt('Shows the Dev Kit and the DBG button in the game.', vx, y + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.55)'); y += 30 * dpr;
+  btn(vx, y, cw, bh, 'Connection log', openNetLog); y += bh + 6 * dpr;
   btn(vx, y, cw, bh, delArm === 'all' ? 'Tap again to delete ALL data' : 'Delete all data', () => { if (delArm === 'all') deleteAllData(); else delArm = 'all'; }, { bg: delArm === 'all' ? 'rgba(150,40,40,.95)' : undefined }); y += bh + 6 * dpr;
   txt('Removes every save and setting on this device.', vx, y + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.55)');
 }
@@ -1529,7 +1701,7 @@ function drawWaiting() {   // guests: the host went quiet; keep trying to reconn
 
 // Dev kit: test tools (to be hidden before release). Buttons fire on release so scrolling the list won't trigger them.
 function drawDev(vx, vy, cw, chh) {
-  const bh = 42 * dpr, g = 8 * dpr, rows = 25, total = rows * (bh + g);
+  const bh = 42 * dpr, g = 8 * dpr, rows = 30, total = rows * (bh + g);
   clScroll = Math.min(0, Math.max(-Math.max(0, total - chh), clScroll));
   ctx.save(); ctx.beginPath(); ctx.rect(vx, vy, cw, chh); ctx.clip();
   let cy = vy + clScroll;
@@ -1556,8 +1728,8 @@ function drawDev(vx, vy, cw, chh) {
   B(vx, half, 'Fill can', () => { canWater = CAN_CAP[canTier]; }); B(vx + half + g, half, 'Water all tilled', () => { for (const sl of soil.values()) sl.water = true; }); cy += bh + g;
   stepper(`Crop luck: ${Math.round(luck * 100)}%`, () => { luck = LUCKS[Math.max(0, LUCKS.indexOf(luck) - 1)]; }, () => { luck = LUCKS[Math.min(LUCKS.length - 1, LUCKS.indexOf(luck) + 1)]; }); cy += bh + g;
   B(vx, half, 'Add 100 gold', () => { gold += 100; }); B(vx + half + g, half, 'Clear farmland', () => { soil.clear(); }); cy += bh + g;
-  txt('Teleport', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
-  B(vx, third, 'Spawn', () => teleport(World.spawn.x, World.spawn.y)); B(vx + third + g, third, 'Farm', () => teleport((World.FARM.x + World.FARM.w / 2) * TILE, (World.FARM.y + World.FARM.h / 2) * TILE)); B(vx + 2 * (third + g), third, 'Town', () => teleport((World.TOWN.x + World.TOWN.w / 2) * TILE, (World.TOWN.y + 1.5) * TILE)); cy += bh + g;
+  txt('Go to area', vx, cy + bh / 2, 13 * dpr, '#cfd8e3', 'left', true); cy += bh + g;
+  { const ids = Object.keys(AREAS); for (let i = 0; i < ids.length; i += 3) { ids.slice(i, i + 3).forEach((id, j) => B(vx + j * (third + g), third, AREAS[id].name.replace('Windhaven ', '').slice(0, 12), () => { const a = AREAS[id]; changeArea(id, a.spawnTile.x, a.spawnTile.y, 0, 1); }, { fs: 10 * dpr })); cy += bh + g; } }
   B(vx, cw, resetArm ? 'Tap again to confirm reset' : 'Reset this save', () => { if (resetArm) { resetGame(); resetArm = false; } else resetArm = true; }, { bg: resetArm ? 'rgba(150,40,40,.95)' : undefined }); cy += bh + g;
   txt(`Save: ${currentSave ? slotKey(currentSave.mode, currentSave.id) : '-'}`, vx, cy + 8 * dpr, 10 * dpr, 'rgba(255,255,255,.45)');
   ctx.restore();
@@ -1729,7 +1901,7 @@ function renderMenu(time) {
   else if (scene === 'solo' || scene === 'multi') drawSlotList(scene);
   else if (scene === 'create') drawCreate();
   else if (scene === 'join') drawJoin();
-  else { dim(); drawSubScreen(scene === 'settings' ? 'settings' : 'log', () => setScene('home')); }
+  else { dim(); drawSubScreen(scene === 'settings' ? 'settings' : scene === 'netlog' ? 'netlog' : 'log', () => setScene(scene === 'netlog' ? 'settings' : 'home')); }
   if (scene !== 'create') nameInput.style.display = 'none';
   if (scene !== 'join') codeInput.style.display = 'none';
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
@@ -1747,7 +1919,7 @@ function drawHeld(pl = player) {   // held item shown in a player's hands (1 ico
 function render(time) {
   if (scene !== 'play') { renderMenu(time); return; }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#10304a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = World.area.bg; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingEnabled = false;
   const cx = Math.round(cam.x), cy = Math.round(cam.y);
   ctx.setTransform(scale, 0, 0, scale, -cx * scale, -cy * scale);
@@ -1773,23 +1945,26 @@ function render(time) {
     ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.arc(j.ox, j.oy, R, 0, 7); ctx.stroke();
     ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.arc(j.x, j.y, R * 0.4, 0, 7); ctx.fill();
   }
-  if (net.role === 'guest' && net.state !== 'joined') drawWaiting(); else if (paused) drawPause(); else if (invOpen) drawInventory(); else drawHUD();
+  if (net.role === 'guest' && net.overlay) drawWaiting(); else if (paused) drawPause(); else if (invOpen) drawInventory(); else drawHUD();
   if (fadeT > 0) { ctx.fillStyle = `rgba(0,0,0,${Math.min(1, fadeT / 1.2)})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 }
 
 // ---------- fixed-timestep loop ----------
 const STEP = 1 / 60; let last = performance.now(), acc = 0, saveT = 0;
-function frame(now) {
-  const dtr = Math.min(0.25, (now - last) / 1000); last = now; acc += dtr;
+function simulate(dtr) {   // everything except drawing (also called by a background timer in co-op when the tab is hidden)
+  acc += dtr;
   if (scene !== 'play' || (net.role === 'none' && (paused || invOpen))) acc = 0;
   while (acc >= STEP) { update(STEP); acc -= STEP; }
   if (net.role !== 'none') netUpdate(dtr);
   if (scene === 'play') { tickDrag(); hotTipT = Math.max(0, hotTipT - dtr); fadeT = Math.max(0, fadeT - dtr); if (!paused) { saveT += dtr; if (saveT >= 3) { saveT = 0; saveGame(); } } }
+}
+function frame(now) {
+  const dtr = Math.min(0.25, (now - last) / 1000); last = now;
+  simulate(dtr);
   render(now / 1000);
   frames++; if (now - fpsT >= 1000) { fps = frames; frames = 0; fpsT = now; }
   requestAnimationFrame(frame);
 }
-World.objs.forEach((o, i) => { o.i = i; });
 loadSettings(); migrateOldSave(); resize();
 requestAnimationFrame(frame);
