@@ -1,7 +1,0 @@
-Wide Map
-Dimensions: 100 x 40 tiles
-Spawn: 49, 20
-
-Create a NEW save slot to load this map. Existing saves retain their saved area and position.
-
-Test: map edges, movement, terrain positions, water barriers, VOID transparency/collision, debug view and iPhone performance.
