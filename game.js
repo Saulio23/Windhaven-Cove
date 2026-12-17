@@ -96,18 +96,26 @@ const Input = (() => {
 // each area owns its own tiles, objects, soil and drops, and you move between them through exits and doors.
 const TILE = 16;
 let MW = 48, MH = 36;   // size of the current area in tiles
-const T = { DEEP: 0, SHALLOW: 1, SAND: 2, GRASS: 3, DIRT: 4, FLOOR: 5, WALL: 6, STONE: 7, PATH: 8, PLANK: 9, HEDGE: 10, CLIFF: 11 };
-const SOLID_TILE = [1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1];   // which tile types block movement
-const TILE_NAMES = { deep: 0, shallow: 1, sand: 2, grass: 3, dirt: 4, floor: 5, wall: 6, stone: 7, path: 8, plank: 9, hedge: 10, cliff: 11 };
+const T = { DEEP: 0, SHALLOW: 1, SAND: 2, GRASS: 3, DIRT: 4, FLOOR: 5, WALL: 6, STONE: 7, PATH: 8, PLANK: 9, HEDGE: 10, CLIFF: 11, VOID: 12 };
+const SOLID_TILE = [1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1];   // which tile types block movement
+const TILE_NAMES = { deep: 0, shallow: 1, sand: 2, grass: 3, dirt: 4, floor: 5, wall: 6, stone: 7, path: 8, plank: 9, hedge: 10, cliff: 11, void: 12 };
 let soil = new Map(), drops = [];   // dynamic state of the CURRENT area
 const AREAS = {}; let curArea = null;
+const START_AREA_ID = (typeof EDITOR_START_AREA !== 'undefined' ? EDITOR_START_AREA : START_AREA);
 
 function buildArea(id, def) {
   const w = def.w, h = def.h, tiles = new Uint8Array(w * h), objs = [], used = new Set();
   let seed = (def.seed || 1) >>> 0; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
-  tiles.fill(TILE_NAMES[def.base || 'grass']);
+  const hasGrid = Array.isArray(def.grid);
+  tiles.fill(hasGrid ? T.VOID : TILE_NAMES[def.base || 'grass']);
   const set = (x, y, t) => { if (x >= 0 && y >= 0 && x < w && y < h) tiles[y * w + x] = t; };
   const get = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? T.DEEP : tiles[y * w + x];
+  if (hasGrid) {
+    for (let i = 0; i < Math.min(w * h, def.grid.length); i++) {
+      const name = def.grid[i];
+      tiles[i] = name == null ? T.VOID : (TILE_NAMES[name] ?? T.VOID);
+    }
+  }
   for (const [k, tn, a, b, c, d] of def.ops || []) {
     const t = TILE_NAMES[tn];
     if (k === 'fill') { for (let y = b; y < b + d; y++) for (let x = a; x < a + c; x++) set(x, y, t); }
@@ -172,7 +180,7 @@ const World = {
   }
 };
 function useArea(a) { curArea = a; World.area = a; World.tiles = a.tiles; World.objs = a.objs; World.spawn = a.spawn; MW = a.w; MH = a.h; soil = a.soil; drops = a.drops; }
-function resetAreas() { for (const id of Object.keys(AREA_DEFS)) AREAS[id] = buildArea(id, AREA_DEFS[id]); useArea(AREAS[START_AREA]); }
+function resetAreas() { for (const id of Object.keys(AREA_DEFS)) AREAS[id] = buildArea(id, AREA_DEFS[id]); useArea(AREAS[START_AREA_ID]); }
 function withArea(id, fn) { const prev = curArea, a = AREAS[id]; if (!a || a === prev) return fn(); useArea(a); try { return fn(); } finally { useArea(prev); } }
 resetAreas();
 
@@ -607,9 +615,9 @@ function cleanSlots(arr) {
 function cleanRecord(r) {
   if (!r || !r.char) return null;
   const t = Number.isInteger(r.tier) ? Math.max(0, Math.min(3, r.tier)) : 0, ct = r.can && Number.isInteger(r.can.t) ? Math.max(0, Math.min(CAN_CAP.length - 1, r.can.t)) : 0;
-  const sp = AREAS[START_AREA].spawn, ok = !!(r.area && AREAS[r.area]) && Number.isFinite(r.x) && Number.isFinite(r.y);
+  const sp = AREAS[START_AREA_ID].spawn, ok = !!(r.area && AREAS[r.area]) && Number.isFinite(r.x) && Number.isFinite(r.y);
   return { char: { name: String(r.char.name || 'Farmer').slice(0, 20), look: cleanLook(r.char.look) }, slots: cleanSlots(r.slots), tier: t, active: Number.isInteger(r.active) ? Math.max(0, Math.min(HOTBAR - 1, r.active)) : 0,
-    can: { w: Math.max(0, Math.min(CAN_CAP[ct], Math.floor(r.can && r.can.w) || 0)), t: ct }, gold: Math.max(0, Math.floor(r.gold) || 0), area: ok ? r.area : START_AREA, x: ok ? r.x : sp.x, y: ok ? r.y : sp.y };
+    can: { w: Math.max(0, Math.min(CAN_CAP[ct], Math.floor(r.can && r.can.w) || 0)), t: ct }, gold: Math.max(0, Math.floor(r.gold) || 0), area: ok ? r.area : START_AREA_ID, x: ok ? r.x : sp.x, y: ok ? r.y : sp.y };
 }
 // ---- world (de)serialisation shared by saves and network messages ----
 function soilArr() { return [...soil].map(([k, v]) => [k, { rev: v.rev, water: v.water ? 1 : 0, fert: v.fert || 0, crop: v.crop ? { id: v.crop.id, age: v.crop.age, withered: v.crop.withered ? 1 : 0 } : null }]); }
@@ -767,7 +775,7 @@ function hostOnData(cid, m) {
     case 'menu': pl.menu = !!m.open; break;
     case 'sleep': if (pl.online) hostSleep(pid, !!m.ready); break;
     case 'resync': netDirtyAll(); net.dirty.players = true; break;
-    case 'req': { if (!pl.online) break; const r = withArea(pl.area || START_AREA, () => handleReq(pl, m)); net.tp.send(cid, { t: 'res', rid: m.rid, ...r }); break; }
+    case 'req': { if (!pl.online) break; const r = withArea(pl.area || START_AREA_ID, () => handleReq(pl, m)); net.tp.send(cid, { t: 'res', rid: m.rid, ...r }); break; }
     case 'bye': hostDrop(pid, true); break;
   }
 }
@@ -784,13 +792,13 @@ function hostHello(cid, m) {
 function hostChar(cid, m) {
   const pid = net.cidToPid.get(cid), pl = pid && net.players.get(pid); if (!pl || !pl.pending) return;
   const name = String(m.name || 'Farmer').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 20) || 'Farmer';
-  const sp = AREAS[START_AREA].spawn, rec = net.records[pid] = { char: { name, look: cleanLook(m.look) }, slots: new Array(MAXSLOTS).fill(null), tier: 0, active: 0, can: { w: CAN_CAP[0], t: 0 }, gold: 0, area: START_AREA, x: sp.x, y: sp.y };
+  const sp = AREAS[START_AREA_ID].spawn, rec = net.records[pid] = { char: { name, look: cleanLook(m.look) }, slots: new Array(MAXSLOTS).fill(null), tier: 0, active: 0, can: { w: CAN_CAP[0], t: 0 }, gold: 0, area: START_AREA_ID, x: sp.x, y: sp.y };
   hostAccept(cid, pid, rec);
 }
 function hostAccept(cid, pid, rec) {
   net.cidToPid.set(cid, pid);
   const pl = net.players.get(pid) || {};
-  Object.assign(pl, { pid, cid, online: true, pending: false, last: net.t, menu: false, area: rec.area || START_AREA, x: rec.x, y: rec.y, fx: 0, fy: 1, mv: false, held: null, name: rec.char.name, look: rec.char.look });
+  Object.assign(pl, { pid, cid, online: true, pending: false, last: net.t, menu: false, area: rec.area || START_AREA_ID, x: rec.x, y: rec.y, fx: 0, fy: 1, mv: false, held: null, name: rec.char.name, look: rec.char.look });
   net.players.set(pid, pl);
   net.tp.send(cid, { t: 'welcome', pid, wallet: net.wallet, code: net.code, data: buildSaveData(rec) });
   netLog(`${rec.char.name} joined (${net.players.size} players)`); netDirtyAll(); toast(`${rec.char.name} joined`); broadcastPlayers();
@@ -872,7 +880,7 @@ function applyPlayersList(list, meId) {
     if (!e || e.pid === meId) continue; seen.add(e.pid);
     let r = net.remote.get(e.pid);
     if (!r) { r = { pl: new Player(+e.x || 0, +e.y || 0) }; net.remote.set(e.pid, r); }
-    r.pl.look = cleanLook(e.look); r.name = String(e.name || 'Player').slice(0, 20); r.area = AREAS[e.a] ? e.a : START_AREA; r.tx = +e.x || 0; r.ty = +e.y || 0; r.fx = e.fx | 0; r.fy = e.fy | 0; r.mv = !!e.mv; r.held = e.held && ITEMS[e.held] ? e.held : null; r.rdy = !!e.rdy;
+    r.pl.look = cleanLook(e.look); r.name = String(e.name || 'Player').slice(0, 20); r.area = AREAS[e.a] ? e.a : START_AREA_ID; r.tx = +e.x || 0; r.ty = +e.y || 0; r.fx = e.fx | 0; r.fy = e.fy | 0; r.mv = !!e.mv; r.held = e.held && ITEMS[e.held] ? e.held : null; r.rdy = !!e.rdy;
     if (r.area !== r.shownArea) { r.pl.x = r.tx; r.pl.y = r.ty; r.shownArea = r.area; }   // snap when someone changes area
   }
   for (const pid of [...net.remote.keys()]) if (!seen.has(pid)) net.remote.delete(pid);

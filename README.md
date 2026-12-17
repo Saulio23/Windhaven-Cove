@@ -18,3 +18,13 @@ Host this folder on GitHub Pages (or any web server). On iPhone: Safari > Share 
 ## Co-op
 Home > Multiplayer > pick a world to host (the pause menu shows the 6-character join code). Friends use Join a friend's world. Free services only (GitHub Pages + PeerJS). Everyone needs the same game version.
 Settings > Connection log shows how a connection is behaving (direct or relay, ping, drops) and can copy it.
+
+
+## Farm Test integration build
+
+This copy is a separate integration test based on Windhaven Cove v0.5.
+- The original `maps.js` is preserved unchanged; `farm_test` and its start-area override are added by `maps_custom.js`.
+- `index.html` loads `maps_custom.js` after `maps.js` and before `game.js`.
+- The exported 100x100 tile grid is loaded directly, including `null` cells as invisible, solid VOID.
+- The test build starts in `farm_test` so the editor export can be checked immediately.
+- The existing v0.5 water collision rules are unchanged in this test build.
