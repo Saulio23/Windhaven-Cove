@@ -1,7 +1,0 @@
-Tall Map
-Dimensions: 40 x 100 tiles
-Spawn: 19, 49
-
-Create a NEW save slot to load this map. Existing saves retain their saved area and position.
-
-Test: map edges, movement, terrain positions, water barriers, VOID transparency/collision, debug view and iPhone performance.
