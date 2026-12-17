@@ -1,0 +1,7 @@
+Large Map
+Dimensions: 150 x 150 tiles
+Spawn: 74, 74
+
+Create a NEW save slot to load this map. Existing saves retain their saved area and position.
+
+Test: map edges, movement, terrain positions, water barriers, VOID transparency/collision, debug view and iPhone performance.
