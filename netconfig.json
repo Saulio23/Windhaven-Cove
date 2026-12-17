@@ -1,5 +1,0 @@
-{
-  "note": "Optional connection settings. iceServers: extra STUN/TURN servers added to the built-in free ones, e.g. [{\"urls\":\"turn:example.com:443\",\"username\":\"u\",\"credential\":\"p\"}]. turnApi: a URL that returns a JSON list of iceServers (for example a free Metered account). Leave empty to use only the built-in free servers.",
-  "iceServers": [],
-  "turnApi": ""
-}
