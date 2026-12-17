@@ -28,3 +28,7 @@ This copy is a separate integration test based on Windhaven Cove v0.5.
 - The exported 100x100 tile grid is loaded directly, including `null` cells as invisible, solid VOID.
 - The test build starts in `farm_test` so the editor export can be checked immediately.
 - The existing v0.5 water collision rules are unchanged in this test build.
+
+## Save-file note for this test
+
+The test map is the starting area for **new save slots**. Existing saves deliberately remember the area and position where they were last saved, so opening an older save can return you to the original farm. This is expected save behaviour and protects existing progress; start a fresh Solo or Multiplayer save slot to enter `farm_test`. Existing saves have not been migrated, reset, or overwritten.

@@ -1383,6 +1383,10 @@ function drawDrop(d) {
 // ---------- world drawing ----------
 const hash = (x, y) => ((x * 73856093) ^ (y * 19349663)) >>> 0;
 function drawTile(t, x, y, time) {
+  // VOID is an intentionally empty, impassable map cell. Leave the canvas
+  // untouched so the area's background shows through; debug mode still
+  // draws its collision boundary in drawDebugWorld().
+  if (t === T.VOID) return;
   const px = x * TILE, py = y * TILE, h = hash(x, y);
   const gp = GRASS[seasonIdx()];
   ctx.fillStyle = ['#25608a', '#4aa3c7', '#e3cf8f', gp[0], '#8a5a35', '#a9835a', '#5a4636', '#8a8f96', '#c8b58a', '#9b7648', '#2a5a30', '#6b6f76'][t]; ctx.fillRect(px, py, TILE, TILE);
