@@ -1,0 +1,7 @@
+Small Irregular Island
+Dimensions: 30 x 30 tiles
+Spawn: 14, 14
+
+Create a NEW save slot to load this map. Existing saves retain their saved area and position.
+
+Test: map edges, movement, terrain positions, water barriers, VOID transparency/collision, debug view and iPhone performance.
